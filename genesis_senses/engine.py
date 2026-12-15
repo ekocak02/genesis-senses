@@ -70,7 +70,7 @@ def _local_path(path):
     return parts
 
 
-def _read_file(root, parts, maximum):
+def _read_file(root, parts, maximum, *, with_generation=False):
     _require(os.name == "posix" and hasattr(os, "O_NOFOLLOW"), "unavailable", "Scoped file access is unavailable")
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
     file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -79,6 +79,7 @@ def _read_file(root, parts, maximum):
         with ExitStack() as stack:
             directory = os.open(root, directory_flags)
             stack.callback(os.close, directory)
+            workspace = os.fstat(directory) if with_generation else None
             ancestors = []
             for part in parts[:-1]:
                 opened = os.open(part, directory_flags, dir_fd=directory)
@@ -108,7 +109,14 @@ def _read_file(root, parts, maximum):
                              "stale", "Source location changed while it was being read")
             except FileNotFoundError as error:
                 raise SensesError("stale", "Source location changed while it was being read") from error
-            return bytes(content)
+            if not with_generation:
+                return bytes(content)
+            directory_ids = [(workspace.st_dev, workspace.st_ino)]
+            for _, _, opened in ancestors:
+                info = os.fstat(opened)
+                directory_ids.append((info.st_dev, info.st_ino))
+            generation = _digest(["senses.local-generation.v1", directory_ids, _stamp(before)])
+            return bytes(content), generation
     except FileNotFoundError as error:
         raise SensesError("not_found", "Source was not found") from error
     except OSError as error:
@@ -178,7 +186,7 @@ def _settings_digest(settings):
     return sha256(raw).hexdigest()
 
 
-def _observe(row, source, binding, now):
+def _observe(row, source, binding, now, generation=None):
     _require(type(row) is dict and _REQUIRED <= row.keys() <= _REQUIRED | _OPTIONAL
              and type(row["kind"]) is str and row["kind"] in _KINDS
              and type(row["location"]) is dict and type(row["method"]) is str and bool(row["method"].strip())
@@ -189,13 +197,13 @@ def _observe(row, source, binding, now):
              "unavailable", "Provider returned an invalid observation")
     payload = {"unit": None, "uncertainty": None} | row
     try:
-        identity = _digest([binding, source, payload])
+        identity = _digest([binding, source, payload] if generation is None else [binding, source, generation, payload])
     except (TypeError, ValueError, RecursionError) as error:
         raise SensesError("unavailable", "Provider returned an invalid observation") from error
     return {"id": identity, "source": source.copy(), "observed_at": now} | payload
 
 
-def _reply(source, observations, budget):
+def _reply(source, observations, budget, generation=None):
     selected, size = [], 2
     for row in observations:
         size += len(_encoded(row)) + bool(selected)
@@ -203,8 +211,11 @@ def _reply(source, observations, budget):
             _require(bool(selected), "limit", "The first observation exceeds the budget; select a smaller position or raise the budget")
             break
         selected.append(row)
-    return {"schema": SCHEMA, "ok": True, "source": source, "observations": selected,
-            "truncated": len(selected) < len(observations)}
+    response = {"schema": SCHEMA, "ok": True, "source": source, "observations": selected,
+                "truncated": len(selected) < len(observations)}
+    if generation is not None:
+        response["generation"] = generation
+    return response
 
 
 def _now():
@@ -212,13 +223,14 @@ def _now():
 
 
 def _main_source(source, root, hosts, options, settings, maximum):
+    generation = None
     if "path" in source:
         _require(root is not None, "denied", "Filesystem access requires an authorized workspace")
         path = source["path"]
         parts = _local_path(path)
         suffix = PurePosixPath(path).suffix.lower()
         reader = _reader(suffix)
-        content = _read_file(root, parts, maximum)
+        content, generation = _read_file(root, parts, maximum, with_generation=True)
         if suffix in (".html", ".htm") and hasattr(reader, "prepare"):
             content = reader.prepare(content, options=options, settings=settings)
     else:
@@ -231,22 +243,28 @@ def _main_source(source, root, hosts, options, settings, maximum):
         content = web.fetch(url, allow_hosts=hosts, options=options, settings=settings)
     _require(isinstance(content, bytes), "unavailable", "Provider returned invalid source bytes")
     _require(len(content) <= maximum, "limit", "Source exceeds the byte limit")
-    return content, suffix, reader
+    return content, suffix, reader, generation
 
 
 def _baseline(value, source, binding):
-    valid = (type(value) is dict and value.keys() == _RESPONSE_FIELDS and value["schema"] == SCHEMA
+    local = "path" in source
+    allowed = _RESPONSE_FIELDS | ({"generation"} if local else set())
+    valid = (type(value) is dict and _RESPONSE_FIELDS <= value.keys() <= allowed and value["schema"] == SCHEMA
              and value["ok"] is True and value["truncated"] is False and type(value["source"]) is dict
              and value["source"].keys() == {"id", "revision"} and value["source"]["id"] == source["id"]
              and type(value["source"]["revision"]) is str and _DIGEST.fullmatch(value["source"]["revision"])
              and type(value["observations"]) is list and bool(value["observations"]))
     _require(valid, "invalid_request", "Compare requires a complete prior extract envelope for this source")
+    generation = value.get("generation")
+    if local:
+        _require(type(generation) is str and _DIGEST.fullmatch(generation), "stale",
+                 "Previous local evidence does not include a valid generation")
     for row in value["observations"]:
         _require(type(row) is dict and _OBSERVATION_FIELDS <= row.keys() <= _OBSERVATION_FIELDS | {"valid_at"}
                  and row["source"] == value["source"] and type(row["observed_at"]) is str,
                  "invalid_request", "Previous observation is invalid")
         evidence = {key: item for key, item in row.items() if key not in ("source", "id", "observed_at")}
-        _require(_observe(evidence, value["source"], binding, row["observed_at"]) == row,
+        _require(_observe(evidence, value["source"], binding, row["observed_at"], generation) == row,
                  "stale", "Previous observations do not match this source, selector or permission scope")
     return value
 
@@ -336,7 +354,7 @@ def _passport(root, agent, hosts, settings, budget):
 def _run(command, data, root, agent, allow_hosts, settings):
     _require(type(command) is str and command in _COMMANDS and type(data) is dict
              and type(agent) is str and bool(agent.strip()) and len(agent) <= 128 and "\0" not in agent)
-    entries = {"source", "selector", "options", "revision", "budget"}
+    entries = {"source", "selector", "options", "revision", "generation", "budget"}
     allowed = {"budget"} if command == "passport" else entries | ({"previous", "dependencies", "seen"} if command == "compare" else set())
     _require(data.keys() <= allowed)
     budget = data.get("budget", DEFAULT_BUDGET)
@@ -358,12 +376,19 @@ def _run(command, data, root, agent, allow_hosts, settings):
     _require(type(options) is dict and type(selector) is dict)
     revision = data.get("revision")
     _require("revision" not in data or (type(revision) is str and _DIGEST.fullmatch(revision)))
+    wanted_generation = data.get("generation")
+    _require("generation" not in data or ("path" in source and type(wanted_generation) is str
+                                         and _DIGEST.fullmatch(wanted_generation)))
     mode = "extract" if command == "compare" else command
     binding = _digest([str(root), agent, hosts, _settings_digest(settings), source, mode, selector, options])
     previous = _baseline(data.get("previous"), source, binding) if command == "compare" else None
-    content, suffix, provider = _main_source(source, root, hosts, options, settings, maximum)
+    content, suffix, provider, generation = _main_source(source, root, hosts, options, settings, maximum)
     current = {"id": source["id"], "revision": sha256(content).hexdigest()}
     _require(revision is None or revision == current["revision"], "stale", "Requested source revision no longer matches")
+    _require(wanted_generation is None or wanted_generation == generation, "stale", "Requested source generation no longer matches")
+    if previous is not None and generation is not None:
+        _require(previous["source"]["revision"] != current["revision"] or previous["generation"] == generation,
+                 "stale", "Source generation changed despite matching content")
     read_options = ({key: value for key, value in options.items() if key not in ("render", "browser_assets", "screenshot")}
                     if suffix == ".pdf" and "url" in source else options)
     try:
@@ -374,12 +399,12 @@ def _run(command, data, root, agent, allow_hosts, settings):
         rows = []
     _require(type(rows) is list, "unavailable", "Provider returned invalid observations")
     now = _now()
-    observations = [_observe(row, current, binding, now) for row in rows]
+    observations = [_observe(row, current, binding, now, generation) for row in rows]
     if previous is not None:
         events = changes.compare(previous, {"source": current, "observations": observations},
                                   dependencies=data.get("dependencies"), seen=data.get("seen"))
-        observations = [_observe(row, current, binding, now) for row in events]
-    return _reply(current, observations, budget)
+        observations = [_observe(row, current, binding, now, generation) for row in events]
+    return _reply(current, observations, budget, generation)
 
 
 def run(command: str, data: dict, *, root=None, agent="local", allow_hosts=(), settings=None) -> dict:

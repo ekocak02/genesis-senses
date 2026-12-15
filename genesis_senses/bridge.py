@@ -55,6 +55,7 @@ def _source(source):
 def _observations(result):
     _require(isinstance(result, dict) and result.get("schema") == "senses.v1" and result.get("ok") is True
              and isinstance(result.get("observations"), list), "No authorized Senses evidence")
+    _require("generation" not in result or _is_sha(result["generation"]), "Invalid Senses source generation")
     return _source(result.get("source")), result["observations"]
 
 
@@ -143,7 +144,8 @@ def preview(cortex, result, observation_id, *, target, markdown):
              and isinstance(draft.get("record"), dict) and draft["record"].get("kind") == "hypothesis"
              and (routed is None or routed.get("approval") == digest), "Unexpected Cortex preview")
     plan = {"schema": _SCHEMA, "target": requested, "evidence": linked, "draft": draft,
-            "markdown_revision": _digest(markdown), "add": add, "cortex_approval": digest}
+            "markdown_revision": _digest(markdown), "source_generation": result.get("generation"),
+            "add": add, "cortex_approval": digest}
     return plan | {"approval": _digest(_json(plan))}
 
 
@@ -158,7 +160,8 @@ def confirm(cortex, plan, *, approval, current, target, markdown):
              and _target(target) == plan["target"], "Cortex document or authority changed")
     source, rows = _observations(current)
     original = plan["evidence"]
-    _require(source == original["source"], "Evidence revision or source changed")
+    _require(source == original["source"] and current.get("generation") == plan["source_generation"],
+             "Evidence revision, generation or source changed")
     signature = _json(_copied_fields(original))
     matches = [row for row in rows if isinstance(row, dict) and _json(_copied_fields(row)) == signature]
     _require(len(matches) == 1, "Evidence location or observation changed")

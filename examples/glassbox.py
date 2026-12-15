@@ -108,8 +108,10 @@ def _reading(entry, source, unit):
     citations = []
     for match in [*matches, *tentative]:
         row = rows[match["observation"]]
-        qualifier = " (recognition estimate)" if row["uncertainty"] is not None or row["method"].startswith(
-            ("video-ocr", "faster-whisper")) else ""
+        if row["method"].startswith(("video-ocr", "faster-whisper", "tesseract")):
+            qualifier = " (recognition estimate)"
+        else:
+            qualifier = " (qualified reading)" if row["uncertainty"] is not None else ""
         if match in tentative:
             qualifier = " (unverified recognition candidate)"
         citations.append(f"{match['value']} {unit}{qualifier}, {_link(entry['path'], row)}")

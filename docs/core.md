@@ -18,6 +18,7 @@ with TemporaryDirectory() as workspace:
         evidence = run("extract", {
             "source": source,
             "revision": catalog["source"]["revision"],
+            "generation": catalog["generation"],
             "selector": {"line": 3},
         }, root=workspace)
 ```
@@ -25,6 +26,8 @@ with TemporaryDirectory() as workspace:
 The trusted caller configures file and HTTPS access outside the JSON data. Local paths are relative to an authorized directory. The POSIX reader rejects symbolic links, hard links, special files, and traversal. It checks the opened file's identity and metadata again before returning the snapshot. The default source limit is 64 MiB, configurable with trusted `settings["max_source_bytes"]`.
 
 An HTTPS source replaces `path` with `url`. It needs an explicitly authorized host. The web provider enforces the network policy and handles redirects. A local or remote HTML browser capture has its own byte revision. Browser rendering is an explicit provider option. Revision checks compare SHA-256 of the bytes supplied to the reader. A changed revision fails with `stale` and supplies no observations.
+
+Successful local reads also return an opaque `generation` at the top level. It is derived from the workspace and ancestor directory identities and the opened file's device, inode, size, modification time, and metadata change time. A caller can pin `generation` independently of `revision` to require the same observed file generation. A mismatching pin returns `stale` with no observations. HTTPS reads and passports omit `generation`.
 
 ## Built-in readers
 
@@ -59,6 +62,8 @@ if before["ok"] and not before["truncated"] and before["observations"]:
 ```
 
 Compare requires a complete previous extract envelope with observations for the same source, selector, options, agent, workspace, and trusted settings. Supply prior envelopes from your own trusted storage. Observation IDs detect scope and field mismatches but are hashes without a secret or identity assurance. The current source is opened again under current permissions.
+
+Local observation IDs also bind the recorded `generation`. If the current content SHA-256 matches the previous extract and the generation differs, compare returns `stale`. This catches a file being edited back to its old bytes or being replaced with an identical copy when the observed metadata differs. A metadata-only change can also make evidence stale. The generation reflects filesystem metadata at read time and cannot distinguish every history that ends with the same observed metadata. Local envelopes saved before `generation` was added require a fresh extract.
 
 Change observations contain `status`, `before`, `after`, `previous_revision`, `current_revision`, `dependencies`, and `event_id`. The status is `added`, `removed`, `modified`, or `revision_changed`. `revision_changed` means the source bytes changed while the selected observations remained equal. Only dependencies on changed or removed observations are listed. The caller can supply `seen` as an array of earlier event IDs to omit repeats. The engine keeps no comparison state and does not update dependent systems.
 

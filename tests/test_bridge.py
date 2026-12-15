@@ -110,6 +110,11 @@ class BridgeTests(unittest.TestCase):
         missing_binding = self.target | {"authority": {"policy": "team-reader-v1", "generation": 1}}
         with self.assertRaises(ValueError):
             self.prepare(target=missing_binding)
+        baseline = observation() | {"generation": "a" * 64}
+        current = observation() | {"generation": "b" * 64}
+        plan = self.prepare(result=baseline)
+        with self.assertRaisesRegex(ValueError, "generation"):
+            self.apply(plan, result=current)
 
     def test_supersession_uses_add_and_interpretation_stays_hypothesis(self):
         current = self.prepare(target=self.target | {"supersedes": "web-price-first"})
@@ -189,7 +194,8 @@ class GlassboxComparisonTests(unittest.TestCase):
         self.assertEqual(groups["Delivery"]["status"], "conflict")
         self.assertEqual(groups["Quantity"]["sources"][1]["readings"][0]["value"], "104")
         cases["Web price"] = entry("Price: $63.00")
-        cases["Meeting quantity"] = entry("Unrelated serial number 104")
+        cases["Meeting quantity"] = entry("Unrelated serial number 104 units. Quantity unreported.",
+                                          "Quantity: see unrelated serial number 104 units.")
         cases["Pack label"] = entry("Capacity 630 mL", "Capacity 710 mL")
         mutated = {row["metric"]: row for row in compare(cases)}
         self.assertEqual(mutated["Price in USD"]["status"], "conflict")

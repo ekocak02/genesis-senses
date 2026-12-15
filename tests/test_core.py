@@ -30,10 +30,12 @@ class CoreTests(unittest.TestCase):
         ])
         inspect = self.call("inspect", selector={"heading": "Details"}, revision=plan["source"]["revision"])
         self.assertEqual(inspect["observations"][-1]["value"], "Value: 64 W.")
-        extract = self.call("extract", selector={"line": 2}, revision=plan["source"]["revision"])
+        extract = self.call("extract", selector={"line": 2}, revision=plan["source"]["revision"],
+                            generation=plan["generation"])
         item, = extract["observations"]
         self.assertEqual((item["value"], item["location"]), ("Poêle.", {"line": 2}))
         self.assertEqual(item["source"], extract["source"])
+        self.assertEqual(extract["generation"], plan["generation"])
         self.assertTrue(item["observed_at"].endswith("Z"))
         self.assertEqual(extract["schema"], "senses.v1")
         self.assertEqual(self.call("extract", selector={"line": 99})["error"]["code"], "not_found")
@@ -87,6 +89,7 @@ class CoreTests(unittest.TestCase):
             fetch.assert_not_called()
             allowed = run("extract", {"source": source}, allow_hosts=("fixture.example",))
             self.assertTrue(allowed["ok"])
+            self.assertNotIn("generation", allowed)
             self.assertEqual(fetch.call_args.kwargs["settings"]["url"], source["url"])
         raw = b"<p>Static fixture</p>"
         prepared = b"<p>Captured fixture</p>"
@@ -130,6 +133,7 @@ class CoreTests(unittest.TestCase):
     def test_passport_binds_agent_and_permission_without_opening_sources(self):
         first = run("passport", {}, root=self.root, agent="reader")
         second = run("passport", {}, agent="reader")
+        self.assertNotIn("generation", first)
         self.assertNotEqual(first["source"]["revision"], second["source"]["revision"])
         self.assertEqual(first["observations"][0]["value"]["permissions"]["filesystem"], "scoped")
         self.assertEqual(second["observations"][0]["value"]["permissions"]["filesystem"], "denied")
@@ -183,6 +187,56 @@ class CoreTests(unittest.TestCase):
         changed_scope = run("compare", {"source": self.source, "previous": before}, root=self.root, agent="other")
         self.assertEqual(changed_scope["error"]["code"], "stale")
         self.assertNotIn("observations", changed_scope)
+
+    def test_compare_rejects_return_to_same_content_after_an_in_place_change(self):
+        path = self.root / self.source["path"]
+        original = b"Power A\n"
+        selector = {"line": 1}
+        path.write_bytes(original)
+        os.utime(path, ns=(10_000_000_000, 10_000_000_000))
+        before = self.call("extract", selector=selector)
+        unchanged = self.call("compare", selector=selector, previous=before)
+        self.assertTrue(unchanged["ok"], unchanged)
+        self.assertEqual(unchanged["observations"], [])
+
+        path.write_bytes(b"Power B\n")
+        between = self.call("compare", selector=selector, previous=before)
+        self.assertTrue(between["ok"], between)
+        self.assertEqual(between["observations"][0]["value"]["after"], "Power B")
+        path.write_bytes(original)
+        os.utime(path, ns=(20_000_000_000, 20_000_000_000))
+
+        replay = self.call("compare", selector=selector, previous=before)
+        self.assertEqual(replay.get("error", {}).get("code"), "stale", replay)
+        self.assertNotIn("observations", replay)
+        fresh = self.call("extract", selector=selector, revision=sha256(original).hexdigest())
+        self.assertEqual(fresh["source"], before["source"])
+        self.assertNotEqual(fresh["generation"], before["generation"])
+        self.assertNotEqual(fresh["observations"][0]["id"], before["observations"][0]["id"])
+        self.assertEqual(self.call("extract", selector=selector, generation=before["generation"])["error"]["code"], "stale")
+        stripped = {key: value for key, value in fresh.items() if key != "generation"}
+        spliced = before | {"generation": fresh["generation"]}
+        for previous in (stripped, spliced):
+            result = self.call("compare", selector=selector, previous=previous)
+            self.assertEqual(result["error"]["code"], "stale")
+            self.assertNotIn("observations", result)
+
+    def test_equal_bytes_replacement_and_different_path_do_not_reuse_local_evidence(self):
+        path = self.root / self.source["path"]
+        copy = self.root / "copy.md"
+        path.write_bytes(b"Same contents\n")
+        original = path.stat()
+        copy.write_bytes(path.read_bytes())
+        os.utime(copy, ns=(original.st_atime_ns, original.st_mtime_ns))
+        before = self.call("extract")
+        alternate = run("compare", {"source": self.source | {"path": copy.name}, "previous": before}, root=self.root)
+        self.assertEqual(alternate["error"]["code"], "stale")
+        copy.replace(path)
+        self.assertEqual(path.stat().st_mtime_ns, original.st_mtime_ns)
+        replay = self.call("compare", previous=before)
+        self.assertEqual(replay.get("error", {}).get("code"), "stale", replay)
+        self.assertNotIn("source", replay)
+        self.assertEqual(self.call("extract")["source"], before["source"])
 
 
 if __name__ == "__main__":

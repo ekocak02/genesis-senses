@@ -61,7 +61,7 @@ updated_markdown = bridge.confirm(
 )
 ~~~
 
-The adapter compares source identity and revision, observation location and content, authority and destination Markdown. Re-extractions may have a different observation ID or timestamp. Their remaining observation fields must match. The host can persist the returned Markdown and native evidence link together after its own consistency check. The adapter does no persistence.
+The adapter compares source identity and revision, observation location and content, authority and destination Markdown. When the Senses result provides an opaque `generation`, the adapter binds it as well. Re-extractions may have a different observation ID or timestamp. Their remaining observation fields must match. The host can persist the returned Markdown and native evidence link together after its own consistency check.
 
 Measurements and extracted values without stated uncertainty use Cortex's measurement route and require approval before becoming an observation. Interpretations, OCR and observations carrying uncertainty have a hypothesis as their final target. A Senses uncertainty-only result cannot be projected into a memory write. The adapter rejects supersession based on uncertain evidence. For an eligible replacement, set `target["supersedes"]` and review the direct Cortex `add` preview. The previous date still shows the earlier record. A decision depending on that record can acquire a review signal and keeps its original text.
 

@@ -16,7 +16,7 @@ _LABELS = {
     "mL": r"\b(?:capacity|kapasite)\b",
     "days": r"\b(?:delivery|teslim)\b",
 }
-_NUMBER = r"(?<![\w.,])[-+]?\d+(?:[.,]\d+)?"
+_NUMBER = r"(?<![\w.,])[-+]?\d+(?:[.,]\d+)*(?![.,]\d)"
 _ONES = dict(zip("sıfır bir iki üç dört beş altı yedi sekiz dokuz".split(), range(10), strict=True))
 _TENS = dict(zip("on yirmi otuz kırk elli altmış yetmiş seksen doksan".split(), range(10, 100, 10), strict=True))
 _DIGIT_WORD = "|".join((*_ONES, *_TENS, "yüz"))
@@ -112,10 +112,15 @@ def _values(entry, unit):
                         yield _normalize(row["value"], unit), row, row["kind"] == "uncertainty"
         return
     for text, spans in _segments(result):
-        label = re.search(_LABELS[unit], text, re.I)
-        if label is None:
-            continue
+        labels = list(re.finditer(_LABELS[unit], text, re.I))
         for match in _VALUES[unit].finditer(text):
+            label = next((word for word in reversed(labels) if word.end() <= match.start()), None)
+            if label is None:
+                continue
+            connector = text[label.end():match.start()]
+            connector = re.sub(r"\b(?:is|was|are|takes?|of|in|olarak)\b", "", connector, flags=re.I)
+            if connector.strip(" :=–—-\t"):
+                continue
             start, end = match.span(match.lastgroup)
             row = next(row for left, right, row in spans if left < end and start < right)
             uncertain = any(segment["kind"] == "uncertainty" and
