@@ -1,0 +1,48 @@
+# Local audio and video
+
+Install the `media` extra to enable PyAV decoding, sampled video, and local Whisper inference. Standalone UTF-8 SubRip and WebVTT only need the core package. Supported containers are WAV, MP3, M4A, FLAC, Ogg, MP4, MOV, Matroska, and WebM. A particular file may use a codec unavailable in the installed FFmpeg libraries.
+
+| Selector `kind` | Evidence returned |
+| --- | --- |
+| `tracks` | Container duration in milliseconds and stream indices, types, and codec names. This is the default for `discover` on containers. |
+| `scene` | Sparse frame presentation timestamps and the cues that selected them. |
+| `ocr` | Located text lines from selected video frames, with pixel word boxes and recognition confidence when available. |
+| `subtitle` | Authored text cues at their source intervals. Supports standalone SRT/VTT and text subtitle tracks embedded in supported containers. |
+| `transcript` | Local automatic speech recognition with segment timecodes. |
+| `audio_activity` | RMS activity intervals. These intervals may contain speech, music, or noise. |
+
+`start_ms` and `end_ms` select a half-open interval relative to the media timeline. Omit them to inspect the available duration. `stream` selects a container stream index. `frame_ms` requests the first frame at or after the requested time and reports the actual decoded timestamp. Standalone subtitles have no stream or frame selector. Transcription and RMS inspection accept at most 120 seconds per call. Seek to the relevant interval in longer media.
+
+```python
+from genesis_senses import run
+
+timeline = run("discover", {
+    "source": {"id": "training", "path": "training.mp4"},
+    "selector": {"kind": "subtitle"},
+}, root="/path/to/authorized-media")
+
+clip = run("extract", {
+    "source": {"id": "meeting", "path": "meeting.mp3"},
+    "selector": {"kind": "transcript", "start_ms": 0, "end_ms": 4000},
+    "options": {"language": "tr"},
+}, root="/path/to/authorized-media", settings={
+    "asr_model": "/path/to/local/converted-whisper-model",
+    "asr_device": "cpu",
+})
+```
+
+Pass a local CTranslate2 Whisper model directory containing `config.json`, `model.bin`, and `tokenizer.json` through trusted settings. Preprovision those files independently. File requests and provider code do not download model assets. `asr_device` explicitly selects `cpu` or `cuda`, with CPU as the default. CUDA requires a compatible CTranslate2 build and NVIDIA libraries. A CUDA failure is reported on that device. `asr_threads` sets the CPU thread count, from 1 to 32. `options.language` accepts a model language code such as `tr`, or `auto` for language detection. The observation's method identifies the selected device. Transcripts are estimates and should be checked against the recording before quoting.
+
+Each segment includes measured decoder scores and the applied thresholds. A candidate is classified as uncertainty if a required score is unavailable or falls outside the bounds. The minimum average log probability is −0.55, minimum word probability is 0.35, and minimum mean word probability is 0.65. The maximum no-speech score is 0.25 and maximum compression ratio is 2.4. These are local evidence thresholds. Passing them does not establish transcription accuracy or a calibrated probability.
+
+Video OCR requires Pillow plus local Tesseract and separately installed language data. Use trusted `tesseract` and `tessdata` settings. `options.ocr_languages` selects a list such as `["tur", "eng"]`. Low-confidence OCR is reported as uncertainty. A detected visual change does not establish what its text says.
+
+## Sparse strategies
+
+- `A` retains every sampled frame on a fixed grid. The default grid interval is five seconds.
+- `B` retains the first sampled frame and substantial color changes. The default probe interval is 500 ms before the sampling cap is applied.
+- `C` also considers localized visual changes, authored subtitle starts, and audio-activity starts on intervals up to 120 seconds. A localized visual change is a cue for inspection, which may or may not reveal text.
+
+Choose the strategy with `options.strategy`. The default is `C`. `options.sample_ms` controls the probe spacing. The reader widens the grid when necessary to stay within 128 probes, with up to 64 extra subtitle or audio cues. `options.limit` bounds the returned observations from 1 to 128. A video OCR request checks up to 24 selected frames. Sparse scans may miss short events. Select a narrower window to inspect its scene boundaries and frame text more closely.
+
+This provider reads source bytes supplied by the engine and disables nested demuxer I/O. It does not access physical microphones, cameras, desktop sessions, external playlist members, or remote inference services.
