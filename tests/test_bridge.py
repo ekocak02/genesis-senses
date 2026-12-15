@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from examples.glassbox_compare import compare
+from examples.glassbox_compare import _values, compare
 from examples.glassbox_html import render, snapshot_url
 from genesis_senses import bridge
 
@@ -168,6 +168,20 @@ class BridgeTests(unittest.TestCase):
 
 
 class GlassboxComparisonTests(unittest.TestCase):
+    def test_turkish_quantity_accepts_copula_as_a_complete_unit(self):
+        texts = (
+            ("Sipariş miktarı 74 adet.", "74"),
+            ("Sipariş miktarı yüz kırk iki adettir.", "142"),
+            ("Sipariş miktarı 74 adetlik ambalaj.", None),
+            ("Sipariş miktarı 74 adettirce.", None),
+            ("Seri numarası 74 adettir.", None),
+        )
+        for text, expected in texts:
+            with self.subTest(text=text):
+                row = {"value": text, "kind": "extraction", "location": {"line": 1}}
+                result = list(_values({"extract": {"observations": [row]}}, "units"))
+                self.assertEqual([item[0] for item in result], [expected] if expected is not None else [])
+
     def test_conflict_agreement_insufficient_and_value_change(self):
         def entry(*values, header=None):
             def row(index, value):

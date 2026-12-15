@@ -22,7 +22,7 @@ _TENS = dict(zip("on yirmi otuz kırk elli altmış yetmiş seksen doksan".split
 _DIGIT_WORD = "|".join((*_ONES, *_TENS, "yüz"))
 _UNITS = {
     "USD": r"\bUSD\b|\$",
-    "units": r"\b(?:units?|adet)\b",
+    "units": r"\b(?:units?|adet(?:tir)?)\b",
     "mL": r"\b(?:ml|milliliters?|mililitre)\b",
     "days": r"\b(?:days?|gün)\b",
 }
