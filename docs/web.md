@@ -37,20 +37,34 @@ The browser process uses a temporary profile and a network-unshared namespace. W
 
 ## Compare initial and rendered values
 
-For an important field, `genesis_senses.web.compare_views()` can preserve both views in one result. It takes caller-supplied HTML bytes or a public HTTPS URL and a specific element ID. It acquires the initial bytes once and records their `source_revision`. The rendered evidence has its own revision and locations.
+Use a paired observation when a price, availability, selectable option, status, control, date or conflicting claim could affect a decision. Use static discovery or literal quotation for the parts that only need to be located in the initial HTML. That distinction matters when a page updates a populated field without a loading marker.
+
+`genesis_senses.web.compare_views()` preserves both views of one selected field. `compare_page()` does the same for up to 32 named selectors using one initial acquisition and one optional browser capture. Both take explicit HTML bytes or an authorized public HTTPS URL. Each `static` observation is tied to the initial `source_revision`. Each `browser` observation gives the rendered revision and its own location.
 
 ```python
-from genesis_senses.web import compare_views
+from genesis_senses.web import compare_page
 
-result = compare_views(
+result = compare_page(
     html_bytes,
-    selector={"id": "price"},
+    selectors={
+        "price": {"id": "price"},
+        "availability": {"id": "stock"},
+        "size": {"id": "choose-size", "field": "selection"},
+    },
     browser=True,
     settings={"chromium": trusted_chromium_path},
 )
 ```
 
-A URL requires an explicit `allow_hosts` entry. A browser run requires `browser=True`. Subresources require `browser_assets=True` as well. The result preserves the `static` and `browser` observations. `status` is `different`, `same`, or `no_evidence` after a render. It is `incomplete` when the browser was disabled or could not produce a view. Review changed values against the two source locations before relying on either one.
+A URL requires an explicit `allow_hosts` entry. A browser run requires `browser=True`. Subresources require `browser_assets=True` as well. `compare_page()` returns `status`, `source_revision` and `fields`. Each field has a `status`, `source_revision`, `static` and `browser`, matching the single-field `compare_views()` result. A field is `different`, `same` or `no_evidence` after comparing valid content views. Disallowed or unavailable browser access leaves the initial observation and marks the field `incomplete`. An unauthorized source provides no observations. A field's error leaves other selected fields available.
+
+`status="complete"` means the requested views were processed. A customer price can be 40 in the initial HTML and absent in the browser. The page is then `complete`, the price is `different` and its browser side is `not_found`. A selected field absent from both views is `no_evidence`. For a price approval, require compatible observations marked `located` on both sides and agreement on the price and unit. An `observed` interface result supplies a browser measurement and an HTML declaration. Assess the measured state separately when it affects an action.
+
+Use `field="datetime"`, `field="cite"` or `field="target"` to compare the declared attribute separately from its label. Selecting `field="selection"` on a `select` preserves the selected options as structured value and label pairs. The initial observation is based on the HTML declaration and the single-select default. The browser observations reflect the captured control properties. With `view="ui"`, one side extracts the selected control's initial markup declarations and the other measures its rendered state and screen bounds. Both original evidence types remain available, with a field status of `observed` when both are located.
+
+`compare_pages({"first": {"source": html_bytes, "selectors": selectors}, ...}, browser=True, settings=...)` processes up to eight pages in one bounded task. Sources must be explicit local bytes or URLs on a single authorized HTTPS host. Completed acquisition resolves each page before browser reuse and refuses a shared browser run across distinct final hosts. The result has `status` and `pages`, with one `compare_page()` result per name. The worker reuses only its temporary Chromium process, opens and closes a fresh context for each page and has a sixteen-second browser deadline for the entire task. Completed captures can be reported if a later page fails. Unfinished fields remain `incomplete`; there is no browser left running after the call.
+
+Tasks with multiple local HTML byte sources and asset loading disabled can run two fresh contexts at once. URL, asset-enabled and single-page work remains serial. Chromium samples the DOM and control measurements together. The concurrent path checks whether those observations shifted while capturing accessibility or a requested screenshot. A detected shift gets one more capture attempt. If the views keep moving, that page's browser side is `stale` and its comparison remains `incomplete`. A late change can still arrive after the capture window.
 
 ## Compare a research claim
 

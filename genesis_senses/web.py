@@ -217,6 +217,7 @@ class _HTML(HTMLParser):
         self.root = _Node("document", {}, 1, 1)
         self.stack = [self.root]
         self.nodes = []
+        self.ids = {}
         self.rendered = rendered
         self.feed(text)
         self.close()
@@ -242,6 +243,8 @@ class _HTML(HTMLParser):
         node = _Node(tag, attributes, line, offset + 1, parent, hidden=hidden)
         parent.parts.append(node)
         self.nodes.append(node)
+        if attributes.get("id"):
+            self.ids.setdefault(attributes["id"], []).append(node)
         if tag not in _VOID:
             self.stack.append(node)
 
@@ -347,8 +350,12 @@ def prepare(content: bytes, *, options: dict, settings: dict) -> bytes:
     url = getattr(content, "url", None)
     captured = capture(text, url=url, assets=bool(url and options.get("browser_assets", False)),
                        screenshot=options.get("screenshot", False), settings=settings)
+    return _rendered_bytes(content, captured)
+
+
+def _rendered_bytes(content, captured):
     raw = json.dumps(captured, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return _CaptureBytes(raw, url=url, rendered=captured)
+    return _CaptureBytes(raw, url=getattr(content, "url", None), rendered=captured)
 
 
 def _record(value, location, rendered, *, limitations=(), kind="extraction", **fields):
@@ -525,6 +532,10 @@ def read(content: bytes, suffix: str, *, mode: str, selector: dict, options: dic
         return _browser_view(view, selector, captured, url)
     rendered = captured is not None
     page = _HTML(captured["dom"] if rendered else _decode(content), rendered=rendered)
+    return _read_dom(page, mode, selector, url, rendered)
+
+
+def _read_dom(page, mode, selector, url, rendered):
     limit = min(selector.get("limit", 48), 96)
     if mode == "discover" and not selector.keys() - {"view", "limit"}:
         decisive = []
@@ -545,13 +556,13 @@ def read(content: bytes, suffix: str, *, mode: str, selector: dict, options: dic
                     decisive.append(record)
         return (decisive + general)[:limit]
 
-    nodes = [node for node in page.nodes if not node.hidden]
+    identifier = selector.get("id")
+    nodes = [node for node in (page.ids.get(identifier, ()) if identifier is not None else page.nodes)
+             if not node.hidden]
     if "tag" in selector:
         nodes = [node for node in nodes if node.tag == selector["tag"].lower()]
-    if "id" in selector:
-        nodes = [node for node in nodes if node.attrs.get("id") == selector["id"]]
-        if len(nodes) > 1:
-            raise SensesError("invalid_source", "HTML element ID is ambiguous")
+    if identifier is not None and len(nodes) > 1:
+        raise SensesError("invalid_source", "HTML element ID is ambiguous")
     if "row" in selector:
         tables = [node for node in nodes if node.tag == "table"]
         if len(tables) != 1:
@@ -588,52 +599,275 @@ def read(content: bytes, suffix: str, *, mode: str, selector: dict, options: dic
     return rows
 
 
-def _view_result(content, selector, settings):
-    revision = sha256(content).hexdigest()
+@dataclass(frozen=True)
+class _View:
+    page: _HTML
+    revision: str
+    url: str | None
+    capture: dict | None
+
+
+def _view(content, settings):
+    captured = content.rendered if type(content) is _CaptureBytes else None
+    rendered = captured is not None
+    page = _HTML(captured["dom"] if rendered else _decode(content), rendered=rendered)
+    return _View(page, sha256(content).hexdigest(), getattr(content, "url", None) or settings.get("url"), captured)
+
+
+def _comparison_selector(selector):
+    fields = {"datetime", "cite", "target", "selection"}
+    if (not isinstance(selector, dict) or "id" not in selector
+            or selector.keys() - {"id", "tag", "row", "column", "view", "field"}):
+        raise SensesError("invalid_request", "A dual-view comparison needs a specific HTML element selector")
+    view = _selector({key: value for key, value in selector.items() if key != "field"})
+    field = selector.get("field")
+    if (view not in {"dom", "ui"} or ("field" in selector and
+            (type(field) is not str or field not in fields or view != "dom" or "row" in selector))):
+        raise SensesError("invalid_request", "Invalid field for a dual-view comparison")
+    return dict(selector)
+
+
+def _comparison_settings(browser, browser_assets, settings):
+    if type(browser) is not bool or type(browser_assets) is not bool:
+        raise SensesError("invalid_request", "Browser permissions must be Boolean")
+    if settings is not None and not isinstance(settings, dict):
+        raise SensesError("invalid_request", "Browser settings must be an object")
+    return dict(settings or {})
+
+
+def _comparison_source(source, allow_hosts, settings):
+    if isinstance(source, str):
+        if source.split("?", 1)[0].split("#", 1)[0].lower().endswith(".pdf"):
+            raise SensesError("unsupported", "Dual-view comparison requires HTML")
+        return fetch(source, allow_hosts=allow_hosts, options={"render": "static"}, settings=settings)
+    if isinstance(source, bytes):
+        return bytes(source)
+    raise SensesError("invalid_request", "Expected explicit HTML bytes or an authorized HTTPS URL")
+
+
+def _select_state(view, node):
+    options = [item for item in view.page.nodes if item.tag == "option" and _under(item, node)]
+    selected = [item for item in options if "selected" in item.attrs]
+    if view.capture is None and "multiple" not in node.attrs:
+        size = node.attrs.get("size", "")
+        if selected:
+            selected = selected[-1:]
+        elif not size.isascii() or not size.isdecimal() or len(size) <= 6 and int(size) <= 1:
+            selected = [item for item in options if "disabled" not in item.attrs
+                        and not (item.parent.tag == "optgroup" and "disabled" in item.parent.attrs)][:1]
+    return [{"value": item.attrs.get("value", _text(item, include_hidden=True)),
+             "label": item.attrs.get("label", _text(item, include_hidden=True))} for item in selected]
+
+
+def _field_observations(view, selector):
+    identifier = selector["id"]
+    nodes = view.page.ids.get(identifier, ())
+    if len(nodes) > 1:
+        raise SensesError("invalid_source", "HTML element ID is ambiguous")
+    if not nodes or ("tag" in selector and nodes[0].tag != selector["tag"].lower()):
+        raise SensesError("not_found", "The selected field is absent")
+    node = nodes[0]
+    rendered = view.capture is not None
+    field = selector.get("field")
+    location = _location(node, view.url, rendered)
+    if selector.get("view") == "ui":
+        if rendered:
+            item, = _browser_view("ui", selector, view.capture, view.url)
+            item["location"].update(location, bounds=item["value"]["bounds"])
+            return [item]
+        disabled = "disabled" in node.attrs
+        ancestor = node
+        while ancestor is not None and not disabled:
+            disabled = ancestor.attrs.get("aria-disabled") == "true"
+            ancestor = ancestor.parent
+        state = {"id": identifier, "tag": node.tag, "hidden_by_markup": node.hidden, "disabled": disabled}
+        return [_record(state, location | {"field": "ui"}, False,
+                        limitations=("HTML declarations only. Browser interaction was not measured",))]
+    if field is None:
+        return _read_dom(view.page, "extract", selector, view.url, rendered)
+    if node.hidden:
+        raise SensesError("not_found", "The selected field is hidden")
+    if field == "selection" and node.tag == "select":
+        value = _select_state(view, node)
+        limitations = ("Selected options from the rendered control" if rendered else
+                       "Initial options from HTML declarations and the single-select default",)
+    elif field in location:
+        value = location[field]
+        limitations = ("Publisher-supplied HTML field",)
+    else:
+        raise SensesError("not_found", "The selected field is absent")
+    return [_record(value, location | {"field": field}, rendered, limitations=limitations)]
+
+
+def _view_result(view, selector, *, strict=False):
     try:
-        observations = read(content, ".html", mode="extract", selector=selector, options={}, settings=settings)
+        rows = _field_observations(view, selector)
     except SensesError as error:
-        if error.code != "not_found":
+        if strict and error.code != "not_found":
             raise
-        observations = []
-    return {"status": "located" if observations else "not_found", "revision": revision, "observations": observations}
+        return {"status": error.code, "revision": view.revision, "observations": []}
+    return {"status": "located" if rows else "not_found", "revision": view.revision, "observations": rows}
+
+
+def _empty_side(code):
+    return {"status": code, "observations": []}
+
+
+def _pair(static, rendered, revision, selector):
+    status = "incomplete"
+    if {static["status"], rendered["status"]} <= {"located", "not_found"}:
+        before, after = static["observations"], rendered["observations"]
+        if not before and not after:
+            status = "no_evidence"
+        elif before and after and selector.get("view") == "ui":
+            status = "observed"
+        else:
+            initial = [(row["kind"], row["value"]) for row in before]
+            final = [(row["kind"], row["value"]) for row in after]
+            status = "same" if initial == final else "different"
+    return {"status": status, "source_revision": revision, "static": static, "browser": rendered}
+
+
+def _render_view(content, browser_assets, settings):
+    return _view(prepare(content, options={"render": "browser", "browser_assets": browser_assets}, settings=settings),
+                 settings)
 
 
 def compare_views(source: bytes | str, *, selector: dict, allow_hosts=(), browser=False, browser_assets=False,
                   settings=None) -> dict:
     """Keep both located values when an explicitly requested browser view is available."""
-    if (not isinstance(selector, dict) or "id" not in selector
-            or selector.keys() - {"id", "tag", "row", "column"}
-            or type(browser) is not bool or type(browser_assets) is not bool):
-        raise SensesError("invalid_request", "A dual-view comparison needs a specific HTML element selector")
-    _selector(selector)
-    settings = {} if settings is None else settings
-    if not isinstance(settings, dict):
-        raise SensesError("invalid_request", "Browser settings must be an object")
-    if isinstance(source, str):
-        if source.split("?", 1)[0].split("#", 1)[0].lower().endswith(".pdf"):
-            raise SensesError("unsupported", "Dual-view comparison requires HTML")
-        content = fetch(source, allow_hosts=allow_hosts, options={"render": "static"}, settings=settings)
-    elif isinstance(source, bytes):
-        content = bytes(source)
-    else:
-        raise SensesError("invalid_request", "Expected explicit HTML bytes or an authorized HTTPS URL")
-    static = _view_result(content, selector, settings)
-    result = {"status": "incomplete", "source_revision": static["revision"], "static": static,
-              "browser": {"status": "disabled", "observations": []}}
-    if not browser:
-        return result
+    selector = _comparison_selector(selector)
+    settings = _comparison_settings(browser, browser_assets, settings)
+    content = _comparison_source(source, allow_hosts, settings)
+    initial = _view(content, settings)
+    static = _view_result(initial, selector, strict=True)
+    rendered = _empty_side("disabled")
+    if browser:
+        try:
+            rendered = _view_result(_render_view(content, browser_assets, settings), selector, strict=True)
+        except SensesError as error:
+            rendered = _empty_side(error.code)
+    return _pair(static, rendered, initial.revision, selector)
+
+
+def _named_values(value, maximum):
+    if (not isinstance(value, dict) or not 1 <= len(value) <= maximum or any(
+            type(key) is not str or not key.strip() or len(key) > 64 or not key.isprintable() for key in value)):
+        raise SensesError("invalid_request", "Expected a bounded mapping of named comparisons")
+    return value
+
+
+def _selectors(selectors):
+    return {name: _comparison_selector(selector) for name, selector in _named_values(selectors, 32).items()}
+
+
+def _static_page(source, selectors, allow_hosts, settings):
+    content = None
+    revision = None
     try:
-        captured = prepare(content, options={"render": "browser", "browser_assets": browser_assets}, settings=settings)
-        rendered = _view_result(captured, selector, settings)
+        content = _comparison_source(source, allow_hosts, settings)
+        initial = _view(content, settings)
     except SensesError as error:
-        result["browser"]["status"] = error.code
-        return result
-    result["browser"] = rendered
-    before = [item["value"] for item in static["observations"]]
-    after = [item["value"] for item in rendered["observations"]]
-    result["status"] = "no_evidence" if not before and not after else "same" if before == after else "different"
-    return result
+        static = {name: _empty_side(error.code) for name in selectors}
+        browser_status = error.code
+        content = None
+    else:
+        revision = initial.revision
+        static = {name: _view_result(initial, selector) for name, selector in selectors.items()}
+        browser_status = "disabled"
+    fields = {name: _pair(static[name], _empty_side(browser_status), revision, selector)
+              for name, selector in selectors.items()}
+    return content, {"status": "incomplete", "source_revision": revision, "fields": fields}
+
+
+def _finish_page(page, selectors, view):
+    for name, selector in selectors.items():
+        rendered = _empty_side(view.code) if isinstance(view, SensesError) else _view_result(view, selector)
+        static = page["fields"][name]["static"]
+        page["fields"][name] = _pair(static, rendered, page["source_revision"], selector)
+    if all(field["status"] != "incomplete" for field in page["fields"].values()):
+        page["status"] = "complete"
+    return page
+
+
+def compare_page(source: bytes | str, *, selectors: dict, allow_hosts=(), browser=False, browser_assets=False,
+                 settings=None) -> dict:
+    """Compare named critical fields using one initial acquisition and one optional render."""
+    selectors = _selectors(selectors)
+    settings = _comparison_settings(browser, browser_assets, settings)
+    content, page = _static_page(source, selectors, allow_hosts, settings)
+    if browser and content is not None:
+        try:
+            rendered = _render_view(content, browser_assets, settings)
+        except SensesError as error:
+            rendered = error
+        _finish_page(page, selectors, rendered)
+    return page
+
+
+def _scope_for_pages(sources):
+    scopes = set()
+    for source in sources:
+        if isinstance(source, bytes):
+            scopes.add(None)
+            continue
+        if not isinstance(source, str):
+            raise SensesError("invalid_request", "Expected explicit HTML bytes or an authorized HTTPS URL")
+        try:
+            _, host = _url(source)
+        except SensesError:
+            continue
+        scopes.add(host)
+    return scopes
+
+
+def compare_pages(pages: dict, *, allow_hosts=(), browser=False, browser_assets=False, settings=None) -> dict:
+    """Compare a bounded same-host or local task with isolated contexts in one optional worker."""
+    settings = _comparison_settings(browser, browser_assets, settings)
+    allow_hosts = tuple(allow_hosts)
+    requests = {}
+    for name, entry in _named_values(pages, 8).items():
+        if not isinstance(entry, dict) or entry.keys() != {"source", "selectors"}:
+            raise SensesError("invalid_request", "Each page requires a source and named selectors")
+        requests[name] = (entry["source"], _selectors(entry["selectors"]))
+    if len(_scope_for_pages(source for source, _ in requests.values())) > 1:
+        raise SensesError("invalid_request", "A browser task requires local bytes or one HTTPS host")
+
+    results, contents = {}, {}
+    for name, (source, selectors) in requests.items():
+        content, results[name] = _static_page(source, selectors, allow_hosts, settings)
+        if content is not None:
+            contents[name] = content
+    if browser and contents:
+        _finish_task(results, requests, contents, browser_assets, settings)
+    status = "complete" if all(result["status"] == "complete" for result in results.values()) else "incomplete"
+    return {"status": status, "pages": results}
+
+
+def _finish_task(results, requests, contents, browser_assets, settings):
+    from ._web_browser import capture_many
+
+    urls = [getattr(content, "url", None) for content in contents.values()]
+    origins = {urlsplit(url).hostname if url else None for url in urls}
+    try:
+        if len(origins) > 1:
+            raise SensesError("denied", "Redirects left the task's common browser host")
+        jobs = [{"html": _decode(content), "url": url, "assets": bool(browser_assets and url), "screenshot": False}
+                for content, url in zip(contents.values(), urls, strict=True)]
+        parallel = (len(jobs) > 1 and not browser_assets
+                    and all(isinstance(source, bytes) for source, _ in requests.values()))
+        captures = capture_many(jobs, settings=settings, parallel=parallel)
+    except SensesError as error:
+        captures = [error] * len(contents)
+    for (name, content), captured in zip(contents.items(), captures, strict=True):
+        if isinstance(captured, SensesError):
+            view = captured
+        else:
+            try:
+                view = _view(_rendered_bytes(content, captured), settings)
+            except SensesError as error:
+                view = error
+        _finish_page(results[name], requests[name][1], view)
 
 
 def research(entries: list[dict]) -> dict:
