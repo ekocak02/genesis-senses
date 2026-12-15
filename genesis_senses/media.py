@@ -402,6 +402,22 @@ def _transcribe(samples, start, end, stream, options, settings, limit):
     return rows
 
 
+def _turkish_transcribe(container, stream, start, end, backend, options, settings):
+    from . import _turkish_asr
+
+    threads = settings.get("asr_threads", 4)
+    _turkish_asr.validate(backend, device=settings.get("asr_device", "cpu"), language=options.get("language", "auto"),
+                          threads=threads, duration_ms=end - start)
+    samples = _audio_samples(container, stream, start, end)
+    text, revision = _turkish_asr.transcribe(samples, backend=backend, model_dir=settings.get("asr_model"), threads=threads)
+    if not text:
+        return []
+    return [_observation("uncertainty", f"sherpa-onnx-{backend}", _timed_loc(start, end, stream.index), text,
+                         revision=revision, uncertainty={"device": "cpu", "text": "unscored", "time": "requested_window"},
+                         limitations=("Automatic speech recognition without a validated text confidence score.",
+                                      "Times describe the input window without locating the spoken words."))]
+
+
 def _grid(start, end, step, limit):
     return tuple(range(start, end, max(step, math.ceil((end - start) / limit))))
 
@@ -664,6 +680,9 @@ def read(content: bytes, suffix: str, *, mode: str, selector: dict, options: dic
             return _video(content, suffix, container, selector, options, settings, start, end, limit, kind)
         stream = _track(container, "audio", selected)
         if kind == "transcript":
+            backend = settings.get("asr_backend", "whisper")
+            if backend != "whisper":
+                return _turkish_transcribe(container, stream, start, end, backend, options, settings)
             _resource(settings.get("asr_model"))
         samples = _audio_samples(container, stream, start, end)
         if kind == "transcript":
