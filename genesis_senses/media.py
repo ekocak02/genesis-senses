@@ -418,6 +418,17 @@ def _turkish_transcribe(container, stream, start, end, backend, options, setting
                                       "Times describe the input window without locating the spoken words."))]
 
 
+def _external_transcript(selection, samples, start, end, stream, language):
+    transcriber = selection.load()
+    candidate = transcriber.decode(samples, sample_rate=_RATE, language=language)
+    if not candidate:
+        return []
+    return [_observation("uncertainty", transcriber.name, _timed_loc(start, end, stream), candidate,
+                         revision=transcriber.revision, uncertainty={"text": "unscored", "time": "requested_window"},
+                         limitations=("Candidate text may contain recognition errors.",
+                                      "Times describe the selected audio window."))]
+
+
 def _grid(start, end, step, limit):
     return tuple(range(start, end, max(step, math.ceil((end - start) / limit))))
 
@@ -637,7 +648,8 @@ def _video(content, suffix, container, selector, options, settings, start, end, 
     return rows[:limit]
 
 
-def read(content: bytes, suffix: str, *, mode: str, selector: dict, options: dict, settings: dict) -> list[dict]:
+def read(content: bytes, suffix: str, *, mode: str, selector: dict, options: dict, settings: dict,
+         transcriber=None) -> list[dict]:
     """Read supplied bytes with bounded, explicit local media operations."""
     _require(type(content) is bytes and content and len(content) <= _MAX_SOURCE, "limit", "Invalid or oversized media input.")
     _require(suffix in SUFFIXES, "unsupported", "Unsupported media format.")
@@ -680,6 +692,9 @@ def read(content: bytes, suffix: str, *, mode: str, selector: dict, options: dic
             return _video(content, suffix, container, selector, options, settings, start, end, limit, kind)
         stream = _track(container, "audio", selected)
         if kind == "transcript":
+            if transcriber is not None:
+                samples = _audio_samples(container, stream, start, end)
+                return _external_transcript(transcriber, samples, start, end, stream.index, language)
             backend = settings.get("asr_backend", "whisper")
             if backend != "whisper":
                 return _turkish_transcribe(container, stream, start, end, backend, options, settings)

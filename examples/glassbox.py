@@ -157,6 +157,7 @@ def _report(data):
         items.extend(["", "## Cortex and host approval", "",
                       "The previously recorded pilot decision still applies and is flagged for review. "
                       "The attached price observations use separate native revisions.", "",
+                      f"- The approval experiment used Cortex {cortex['cortex']}.",
                       "- Earlier approval links to [the original price](sources/before/prices.html#web-price).",
                       "- Superseding approval links to [the revised price](sources/after/prices.html#web-price).",
                       f"- Cortex reported {', '.join(cortex['decision']['alerts'])}.",
@@ -216,7 +217,7 @@ def main():
     parser.add_argument("--fixtures", type=Path, help="generated Glassbox fixture directory")
     parser.add_argument("--output", type=Path, required=True, help="new directory for snapshots and report")
     parser.add_argument("--settings", type=Path, help="trusted optional Senses backend settings JSON")
-    parser.add_argument("--cortex", type=Path, help="installed Cortex 0.1.0 executable")
+    parser.add_argument("--cortex", type=Path, help="installed Cortex 0.1.0 or 0.2.0 executable")
     parser.add_argument("--simulate-approval", action="store_true", help="exercise approvals in synthetic memory")
     parser.add_argument("--core-only", action="store_true", help="run the plain-text acquisition and approval proof")
     parser.add_argument("--turkish", action="store_true", help="also write a Turkish local HTML report")

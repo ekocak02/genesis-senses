@@ -6,6 +6,8 @@ Genesis Senses gives an application observations it can trace to a specific sour
 
 Senses is a standalone part of GENESIS. The core runs on Python 3.11 or later with the standard library. Scoped filesystem access requires POSIX descriptor operations and `O_NOFOLLOW`. Local browser isolation is supported on Linux. Senses can inspect local sources with no account, network, GPU, or Cortex installation.
 
+This guide describes the upcoming `0.3.0` interface. Use a verified checkout or wheel when trying its provider options.
+
 ## Try it locally
 
 From the checkout, run the synthetic example and the tests.
@@ -66,14 +68,16 @@ Senses 0.2 adds `genesis_senses.web.compare_page()` for several named fields on 
 | `python -m pip install '.[documents]'` | PDF and raster document readers |
 | `python -m pip install '.[vision]'` | The same PDF and raster dependencies for visual workflows |
 | `python -m pip install '.[web]'` | Python Playwright for optional browser rendering |
+| `python -m pip install '.[audio]'` | Audio decoding for plugins and OpenAI-compatible transcription |
 | `python -m pip install '.[media]'` | Media decoding and optional local speech recognition libraries |
 | `python -m pip install '.[turkish-asr]'` | Media decoding and the optional CPU runtime for local Turkish speech recognition |
+| `python -m pip install '.[transformers-asr]'` | Media decoding and the optional local Transformers ASR runtime |
 | `python -m pip install '.[formats]'` | YAML structural parsing |
 | `python -m pip install '.[all]'` | Documents, web, Whisper-based media, and formats dependencies |
 
 Local browsers, Tesseract language packs, and speech-recognition model files are provisioned separately. Installing all Python extras does not install these resources. Senses does not download them during a request.
 
-The separate `turkish-asr` extra uses the Apache-2.0 sherpa-onnx runtime. A trusted caller selects `kulak-tdt` or `zipformer-rnnt` in `settings.asr_backend` and supplies its own local model directory. This route returns a candidate for the selected audio window with uncertainty. `media` and `all` retain their Whisper dependencies. [Speech and media guide](docs/media.md)
+To choose a speech recognizer, set `--provider-config FILE` in the CLI or pass `provider_config` in Python. Built-in local choices include Whisper, the pinned Turkish CPU exports and Transformers. The default speech path continues to use local Whisper with trusted settings. Plugins and OpenAI-compatible endpoints require their respective explicit permissions. [Provider guide and migration](docs/providers.md) · [Speech and media guide](docs/media.md)
 
 The [command reference](docs/commands.md) describes the wire format. Provider guides cover [core text and structured data](docs/core.md), [Office](docs/office.md), [PDF and images](docs/vision.md), [web](docs/web.md), [media](docs/media.md), and [archives and interchange formats](docs/formats.md). The [Cortex bridge](docs/bridge.md) shows how a host can use Senses observations when proposing records. See [security boundaries](SECURITY.md) for host responsibilities.
 

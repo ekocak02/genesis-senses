@@ -16,7 +16,7 @@ import stat
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
-from . import changes, text
+from . import changes, providers, text
 from .errors import ERROR_CODES, SensesError
 
 
@@ -329,7 +329,7 @@ def _probe(name):
     return capability
 
 
-def _passport(root, agent, hosts, settings, budget):
+def _passport(root, agent, hosts, settings, budget, selection):
     capabilities = {provider: _probe(provider) for provider in ("text", *_PROVIDERS)}
     for name in ("tesseract", "tessdata", "chromium", "asr_model"):
         capabilities[name] = {"status": "unknown" if settings.get(name) else "unavailable",
@@ -337,13 +337,19 @@ def _passport(root, agent, hosts, settings, budget):
     capabilities["gpu"] = {"status": "unknown", "verified": False}
     capabilities["microphone"] = {"status": "denied", "verified": False}
     capabilities["screen"] = {"status": "denied", "verified": False}
+    permissions = {"filesystem": "scoped" if root is not None else "denied",
+                   "network": "restricted" if hosts else "denied", "https_hosts": list(hosts),
+                   "microphone": "denied", "screen": "denied"}
+    settings_revision = _settings_digest(settings)
+    if selection is not None:
+        provider = selection.provider
+        capabilities["asr_model"] = {"status": "unknown", "configured": True, "verified": False, "provider": provider}
+        permissions["provider_network"] = "authorized" if provider == "openai-compatible" else "denied"
+        settings_revision = _digest([settings_revision, selection.binding])
     value = {"agent": agent, "workspace": _digest(str(root)) if root is not None else None,
-             "settings_revision": _settings_digest(settings),
+             "settings_revision": settings_revision,
              "environment": {"os": platform.system(), "architecture": platform.machine(), "python": platform.python_version()},
-             "permissions": {"filesystem": "scoped" if root is not None else "denied",
-                             "network": "restricted" if hosts else "denied", "https_hosts": list(hosts),
-                             "microphone": "denied", "screen": "denied"},
-             "capabilities": capabilities}
+             "permissions": permissions, "capabilities": capabilities}
     source = {"id": "passport", "revision": _digest(value)}
     row = _observe(dict(kind="measurement", location={"section": "environment"}, value=value, method="passport",
                         method_version="1", limitations=["Configured permissions do not imply a successful tool invocation"]),
@@ -351,7 +357,8 @@ def _passport(root, agent, hosts, settings, budget):
     return _reply(source, [row], budget)
 
 
-def _run(command, data, root, agent, allow_hosts, settings):
+def _run(command, data, root, agent, allow_hosts, settings, transcriber, provider_config,
+         trust_provider_code, allow_provider_network):
     _require(type(command) is str and command in _COMMANDS and type(data) is dict
              and type(agent) is str and bool(agent.strip()) and len(agent) <= 128 and "\0" not in agent)
     entries = {"source", "selector", "options", "revision", "generation", "budget"}
@@ -364,8 +371,10 @@ def _run(command, data, root, agent, allow_hosts, settings):
     root = Path(os.path.abspath(root)) if root is not None else None
     settings, maximum = _settings(settings)
     settings.pop("url", None)
+    selection = providers.configure(settings, transcriber=transcriber, provider_config=provider_config,
+                                    trust_provider_code=trust_provider_code, allow_provider_network=allow_provider_network)
     if command == "passport":
-        return _passport(root, agent, hosts, settings, budget)
+        return _passport(root, agent, hosts, settings, budget, selection)
     source = _source(data)
     if "path" in source:
         _require(root is not None, "denied", "Filesystem access requires an authorized workspace")
@@ -380,7 +389,10 @@ def _run(command, data, root, agent, allow_hosts, settings):
     _require("generation" not in data or ("path" in source and type(wanted_generation) is str
                                          and _DIGEST.fullmatch(wanted_generation)))
     mode = "extract" if command == "compare" else command
-    binding = _digest([str(root), agent, hosts, _settings_digest(settings), source, mode, selector, options])
+    identity = [str(root), agent, hosts, _settings_digest(settings), source, mode, selector, options]
+    if selection is not None:
+        identity.append(selection.binding)
+    binding = _digest(identity)
     previous = _baseline(data.get("previous"), source, binding) if command == "compare" else None
     content, suffix, provider, generation = _main_source(source, root, hosts, options, settings, maximum)
     current = {"id": source["id"], "revision": sha256(content).hexdigest()}
@@ -391,8 +403,9 @@ def _run(command, data, root, agent, allow_hosts, settings):
                  "stale", "Source generation changed despite matching content")
     read_options = ({key: value for key, value in options.items() if key not in ("render", "browser_assets", "screenshot")}
                     if suffix == ".pdf" and "url" in source else options)
+    resources = {"transcriber": selection} if selection is not None and provider.__name__ == f"{__package__}.media" else {}
     try:
-        rows = provider.read(content, suffix, mode=mode, selector=selector, options=read_options, settings=settings)
+        rows = provider.read(content, suffix, mode=mode, selector=selector, options=read_options, settings=settings, **resources)
     except SensesError as error:
         if previous is None or error.code != "not_found":
             raise
@@ -407,10 +420,12 @@ def _run(command, data, root, agent, allow_hosts, settings):
     return _reply(current, observations, budget, generation)
 
 
-def run(command: str, data: dict, *, root=None, agent="local", allow_hosts=(), settings=None) -> dict:
+def run(command: str, data: dict, *, root=None, agent="local", allow_hosts=(), settings=None, transcriber=None,
+        provider_config=None, trust_provider_code=False, allow_provider_network=False) -> dict:
     """Run a read-only command within explicit, caller-configured permissions."""
     try:
-        return _run(command, data, root, agent, allow_hosts, settings)
+        return _run(command, data, root, agent, allow_hosts, settings, transcriber, provider_config,
+                    trust_provider_code, allow_provider_network)
     except SensesError as error:
         code = error.code if error.code in ERROR_CODES else "unavailable"
         message = error.message if code == error.code else "Provider failed"

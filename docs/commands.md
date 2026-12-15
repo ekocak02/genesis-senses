@@ -1,12 +1,13 @@
 # Senses command reference
 
-The Python API and CLI share the `senses.v1` response envelope. `genesis-senses --version` and `genesis_senses.__version__` identify the package release.
+The Python API and CLI share the `senses.v1` response envelope. `genesis-senses --version` and `genesis_senses.__version__` identify the package version. This guide describes `0.3.0`.
 
 ```text
 genesis-senses COMMAND [--root DIR] [--agent ID] [--allow-host HOST ...] [--settings FILE]
+                       [--provider-config FILE] [--trust-provider-code] [--allow-provider-network]
 ```
 
-The CLI reads one UTF-8 JSON object from stdin and writes one UTF-8 JSON object to stdout. It rejects duplicate object keys and nonfinite numbers. The request limit is 8 MiB, and the trusted settings file limit is 64 KiB. Exit code 0 indicates success, 1 indicates a rejected or failed operation, and 2 indicates invalid CLI arguments or input. `--help` and `--version` produce human-readable output.
+The CLI reads one UTF-8 JSON object from stdin and writes one UTF-8 JSON object to stdout. It rejects duplicate object keys and nonfinite numbers. The request limit is 8 MiB. Each trusted settings or provider file has a 64 KiB limit. Exit code 0 indicates success, 1 indicates a rejected or failed operation, and 2 indicates invalid CLI arguments or input. `--help` and `--version` produce human-readable output.
 
 ## Requests
 
@@ -40,3 +41,7 @@ Failures return `schema`, `ok: false`, and `error`, with no evidence. The error 
 Pass a trusted JSON file using `--settings` when an optional reader needs a configured local resource. Library callers provide the same mapping through the `settings` argument. Do not put local resource paths or authorization flags in request JSON.
 
 The trusted resource settings used by optional providers include `chromium` for a local browser, `tesseract` and `tessdata` for local OCR, and `asr_model` for a local speech-recognition model. Their availability affects the passport and whether an operation succeeds.
+
+For a `transcript` selector, a trusted caller may supply a separate speech provider configuration via `--provider-config FILE`. In Python, pass `provider_config` or a directly supplied `transcriber` to `run`. Keep local resources and the speech provider configuration out of input JSON. Use `--trust-provider-code` for a reviewed installed plugin and `--allow-provider-network` for the built-in OpenAI-compatible route. `--allow-host` governs source URL acquisition. [Provider schemas, examples and migration](providers.md)
+
+For an external speech provider selection, `passport` reports its category under `capabilities.asr_model`. The capability is configured with status `unknown` because the passport does not initialize the recognizer. `permissions.provider_network` is `authorized` for the configured OpenAI-compatible route and `denied` for other external selections.

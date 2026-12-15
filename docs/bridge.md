@@ -1,4 +1,4 @@
-# Connect Senses to Cortex 0.1.0
+# Connect Senses to Cortex
 
 The host application can use Senses alone or pass selected observations to an independently installed Cortex. Senses has no Cortex dependency. The adapter in `genesis_senses.bridge` takes a Cortex-compatible callable such as the installed package's `run`, or a wrapper around its JSON CLI.
 
@@ -25,7 +25,7 @@ Treat Senses failures and `quote_verified`, `review` and `no_evidence` as distin
 
 ## Bind approval to the source and destination
 
-The host supplies the destination identity, scope and authority. Cortex 0.1.0 accepts `owner` and `shared` write scopes. Choose the scope from trusted grants and verify that the selected evidence can be disclosed there. The authority object has three fields.
+The host supplies the destination identity, scope and authority. Cortex 0.1.0 and 0.2.0 accept `owner` and `shared` write scopes. Choose the scope from trusted grants and verify that the selected evidence can be disclosed there. The authority object has three fields.
 
 - `policy` identifies the exact trusted policy and grant set for this request.
 - `source_binding` identifies the physical file or remote resource behind the Senses logical ID. Two resources may have the same logical ID and identical bytes. Use a different opaque binding for each resource.
@@ -67,7 +67,7 @@ Measurements and extracted values without stated uncertainty use Cortex's measur
 
 ## Run Glassbox
 
-Use the following from the Senses source root. The core proof uses the standard library and a Cortex 0.1.0 executable in a separate environment.
+Use the following from the Senses source root. The core proof uses the standard library and a Cortex 0.1.0 or 0.2.0 executable in a separate environment. Glassbox checks the version before starting, reports the selected release, and rejects other versions.
 
 ~~~sh
 python -m examples.glassbox --core-only --output output-core \

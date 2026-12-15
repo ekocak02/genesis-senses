@@ -9,6 +9,7 @@ from genesis_senses import bridge
 
 
 FIRST, TODAY = "2026-12-14", "2026-12-15"
+SUPPORTED_CORTEX = ("0.1.0", "0.2.0")
 BASE = (
     "# Glassbox memory\n\n```cortex\n"
     '{"id":"baseline","kind":"fact","scope":"shared","date":"2026-12-13","text":"Glassbox is a fixture."}\n'
@@ -19,8 +20,10 @@ BASE = (
 class Cortex:
     def __init__(self, executable):
         self.executable = Path(executable).resolve(strict=True)
-        if self._call("--version").strip() != "genesis-cortex 0.1.0":
-            raise ValueError("Glassbox requires Cortex 0.1.0")
+        name, _, version = self._call("--version").strip().partition(" ")
+        if name != "genesis-cortex" or version not in SUPPORTED_CORTEX:
+            raise ValueError("Glassbox requires Cortex 0.1.0 or 0.2.0")
+        self.version = version
 
     def _call(self, *args, data=None):
         raw = None if data is None else json.dumps(data, ensure_ascii=False, allow_nan=False)
@@ -154,7 +157,7 @@ def experiment(cortex, price, copy_price, new_bytes):
                    if line.startswith("{") and json.loads(line)["id"] == "ocr-draft")
     checks["uncertain_ocr_stays_hypothesis"] = ocr_row["kind"] == "hypothesis"
     _check(all(checks.values()), "An approval control failed")
-    return {"cortex": "0.1.0", "checks": checks, "historical_price": old_cards["price-first"],
+    return {"cortex": cortex.version, "checks": checks, "historical_price": old_cards["price-first"],
             "current_price": new_cards["price-current"], "decision": new_cards["launch-decision"],
             "morning": morning["text"], "records": {"price-first": initial["evidence"],
                                                      "price-current": next_plan["evidence"]}}

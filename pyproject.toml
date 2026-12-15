@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "genesis-senses"
-version = "0.2.0"
+version = "0.3.0"
 description = "Scoped, revision-bound observations from documents, web pages, and media"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -19,8 +19,10 @@ genesis-senses = "genesis_senses.__main__:main"
 documents = ["Pillow>=10,<14", "pypdfium2>=5,<6"]
 vision = ["Pillow>=10,<14", "pypdfium2>=5,<6"]
 web = ["playwright>=1.49,<2"]
+audio = ["av>=14,<16", "numpy>=2,<3"]
 media = ["av>=14,<16", "numpy>=2,<3", "faster-whisper>=1.1,<2", "Pillow>=10,<14"]
 turkish-asr = ["av>=14,<16", "numpy>=2,<3", "sherpa-onnx==1.13.8"]
+transformers-asr = ["av>=14,<16", "numpy>=2,<3", "torch>=2.8,<3", "transformers>=5.27.1,<6", "safetensors>=0.8,<1"]
 formats = ["PyYAML>=6.0.2,<7"]
 all = [
     "Pillow>=10,<14",

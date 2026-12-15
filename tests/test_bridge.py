@@ -1,6 +1,11 @@
 import copy
+from pathlib import Path
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
+from examples.glassbox_bridge import Cortex as InstalledCortex
 from examples.glassbox_compare import _values, compare
 from examples.glassbox_html import render, snapshot_url
 from genesis_senses import bridge
@@ -165,6 +170,29 @@ class BridgeTests(unittest.TestCase):
         self.assertIn(row["source"]["revision"], html)
         with self.assertRaises(ValueError):
             snapshot_url("https://example.invalid/meeting.mp3", row)
+
+
+class GlassboxVersionTests(unittest.TestCase):
+    def test_adapter_keeps_the_version_reported_by_each_supported_cli(self):
+        with TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "cortex"
+            executable.touch()
+            for version in ("0.1.0", "0.2.0"):
+                reply = CompletedProcess([], 0, f"genesis-cortex {version}\n", "")
+                with self.subTest(version=version), patch("examples.glassbox_bridge.subprocess.run", return_value=reply) as launch:
+                    self.assertEqual(InstalledCortex(executable).version, version)
+                    self.assertEqual(launch.call_count, 1)
+                    self.assertEqual(launch.call_args.args[0], [str(executable.resolve()), "--version"])
+
+    def test_adapter_rejects_unknown_or_malformed_cli_versions(self):
+        with TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "cortex"
+            executable.touch()
+            for output in ("genesis-cortex 0.3.0\n", "other-cortex 0.2.0\n", "genesis-cortex 0.2.0\nextra\n", ""):
+                reply = CompletedProcess([], 0, output, "")
+                with self.subTest(output=output), patch("examples.glassbox_bridge.subprocess.run", return_value=reply):
+                    with self.assertRaises(ValueError):
+                        InstalledCortex(executable)
 
 
 class GlassboxComparisonTests(unittest.TestCase):

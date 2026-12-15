@@ -1,8 +1,10 @@
 """Command-line transport for the standalone Senses API."""
 
 import argparse
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import json
 from math import isfinite
+from os import devnull
 from pathlib import Path
 import sys
 
@@ -31,6 +33,14 @@ class Once(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
+class OnceFlag(Once):
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        super().__call__(parser, namespace, True, option_string)
+
+
 def parser():
     cli = Parser(prog="genesis-senses", allow_abbrev=False,
                  description="Return revision-bound observations from caller-authorized sources.",
@@ -42,6 +52,9 @@ def parser():
     cli.add_argument("--allow-host", action="append", default=[], metavar="HOST",
                      help="authorize an HTTPS host, repeatable")
     cli.add_argument("--settings", action=Once, metavar="FILE", help="trusted local JSON settings file")
+    cli.add_argument("--provider-config", action=Once, metavar="FILE", help="trusted JSON transcriber settings file")
+    cli.add_argument("--trust-provider-code", action=OnceFlag, help="allow loading an installed transcriber plugin")
+    cli.add_argument("--allow-provider-network", action=OnceFlag, help="allow the configured transcriber to use its HTTP endpoint")
     return cli
 
 
@@ -113,14 +126,22 @@ def main(argv=None):
         if "" in (args.root, args.agent, *args.allow_host):
             raise UsageError("Empty option")
         settings = _read_settings(args.settings)
+        provider_config = _read_settings(args.provider_config)
         data = _read_json(sys.stdin.buffer, MAX_REQUEST_BYTES)
     except (OSError, ValueError, RecursionError):
         encoded = _encode(_failure("invalid_request", "Invalid command, arguments, or JSON input."))
         status = 2
     else:
         try:
-            response = run(args.command, data, root=args.root, agent=args.agent or "local",
-                           allow_hosts=tuple(args.allow_host), settings=settings)
+            with ExitStack() as streams:
+                if provider_config is not None:
+                    quiet = streams.enter_context(open(devnull, "w", encoding="utf-8"))
+                    streams.enter_context(redirect_stdout(quiet))
+                    streams.enter_context(redirect_stderr(quiet))
+                response = run(args.command, data, root=args.root, agent=args.agent or "local",
+                               allow_hosts=tuple(args.allow_host), settings=settings, provider_config=provider_config,
+                               trust_provider_code=bool(args.trust_provider_code),
+                               allow_provider_network=bool(args.allow_provider_network))
             encoded = _encode(response)
             status = 0 if response["ok"] else 1
         except Exception:
