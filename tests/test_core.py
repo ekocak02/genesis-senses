@@ -1,0 +1,189 @@
+"""Synthetic tests for the Senses access and observation contract."""
+
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from genesis_senses import run
+from genesis_senses import engine, web
+
+
+class CoreTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.source = {"id": "example", "path": "note.md"}
+
+    def call(self, command, **data):
+        return run(command, {"source": self.source, **data}, root=self.root)
+
+    def test_markdown_discover_inspect_extract_and_pin(self):
+        raw = "# Sample\r\nPoêle.\r\n## Details\r\nValue: 64 W.\r\n".encode()
+        (self.root / "note.md").write_bytes(raw)
+        plan = self.call("discover")
+        self.assertEqual(plan["source"], {"id": "example", "revision": sha256(raw).hexdigest()})
+        self.assertEqual(plan["observations"][0]["value"]["headings"], [
+            {"text": "Sample", "line": 1, "level": 1}, {"text": "Details", "line": 3, "level": 2},
+        ])
+        inspect = self.call("inspect", selector={"heading": "Details"}, revision=plan["source"]["revision"])
+        self.assertEqual(inspect["observations"][-1]["value"], "Value: 64 W.")
+        extract = self.call("extract", selector={"line": 2}, revision=plan["source"]["revision"])
+        item, = extract["observations"]
+        self.assertEqual((item["value"], item["location"]), ("Poêle.", {"line": 2}))
+        self.assertEqual(item["source"], extract["source"])
+        self.assertTrue(item["observed_at"].endswith("Z"))
+        self.assertEqual(extract["schema"], "senses.v1")
+        self.assertEqual(self.call("extract", selector={"line": 99})["error"]["code"], "not_found")
+        (self.root / "note.md").write_bytes(raw + b"changed\n")
+        result = self.call("extract", revision=plan["source"]["revision"])
+        self.assertEqual(result["error"]["code"], "stale")
+        self.assertNotIn("observations", result)
+
+    def test_denied_paths_symlinks_and_hardlinks_never_return_evidence(self):
+        with TemporaryDirectory() as outside:
+            other = Path(outside) / "private.txt"
+            other.write_text("OUTSIDE", encoding="utf-8")
+            (self.root / "link.txt").symlink_to(other)
+            (self.root / "folder").symlink_to(other.parent, target_is_directory=True)
+            os.link(other, self.root / "hard.txt")
+            for path in ("../private.txt", str(other), "link.txt", "folder/private.txt", "hard.txt"):
+                with self.subTest(path=path):
+                    result = run("extract", {"source": {"id": "global", "path": path}}, root=self.root)
+                    self.assertEqual(result["error"]["code"], "denied")
+                    self.assertNotIn("observations", result)
+                    self.assertNotIn(str(other), repr(result))
+        self.assertEqual(run("extract", {"source": self.source})["error"]["code"], "denied")
+        self.assertEqual(run("extract", {"source": {"id": "remote", "url": "https://example.test"}})
+                         ["error"]["code"], "denied")
+
+    def test_unsupported_and_bounded_source_are_distinct(self):
+        (self.root / "unknown.bin").write_bytes(b"01234")
+        result = run("discover", {"source": {"id": "test", "path": "unknown.bin"}}, root=self.root)
+        self.assertEqual(result["error"]["code"], "unsupported")
+        (self.root / "note.md").write_text("Too large for test limit.", encoding="utf-8")
+        result = run("extract", {"source": self.source}, root=self.root, settings={"max_source_bytes": 2})
+        self.assertEqual(result["error"]["code"], "limit")
+
+    def test_special_sources_are_rejected_before_opening_the_leaf(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("FIFOs need POSIX")
+        (self.root / "original.txt").write_bytes(b"fixture")
+        os.mkfifo(self.root / "fifo.txt")
+        os.link(self.root / "original.txt", self.root / "copy.txt")
+        for name in ("fifo.txt", "copy.txt"):
+            with self.subTest(name=name), patch.object(engine.os, "open", wraps=os.open) as opened:
+                result = run("extract", {"source": {"id": "fixture", "path": name}}, root=self.root)
+                self.assertEqual(result["error"]["code"], "denied")
+                self.assertNotIn(name, [call.args[0] for call in opened.call_args_list])
+
+    def test_web_scope_and_rendered_revision_with_no_network(self):
+        source = {"id": "synthetic-site", "url": "https://fixture.example/index.html"}
+        with patch.object(web, "fetch", return_value=b"<p>Remote fixture</p>") as fetch:
+            denied = run("extract", {"source": source}, allow_hosts=("other.example",))
+            self.assertEqual(denied["error"]["code"], "denied")
+            fetch.assert_not_called()
+            allowed = run("extract", {"source": source}, allow_hosts=("fixture.example",))
+            self.assertTrue(allowed["ok"])
+            self.assertEqual(fetch.call_args.kwargs["settings"]["url"], source["url"])
+        raw = b"<p>Static fixture</p>"
+        prepared = b"<p>Captured fixture</p>"
+        (self.root / "fixture.html").write_bytes(raw)
+        with patch.object(web, "prepare", return_value=prepared) as prepare:
+            result = run("extract", {"source": {"id": "fixture", "path": "fixture.html"}}, root=self.root,
+                         settings={"url": "https://ignored.example"})
+            self.assertEqual(result["source"]["revision"], sha256(prepared).hexdigest())
+            self.assertEqual(prepare.call_args.args, (raw,))
+            self.assertNotIn("url", prepare.call_args.kwargs["settings"])
+
+    def test_observation_budget_counts_utf8_keeps_complete_items(self):
+        (self.root / "note.md").write_text("çığ\n" * 4, encoding="utf-8")
+        all_rows = self.call("extract")["observations"]
+        encode = lambda rows: json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        budget = len(encode(all_rows[:1]))
+        limited = self.call("extract", budget=budget)
+        self.assertEqual(len(limited["observations"]), 1)
+        self.assertLessEqual(len(encode(limited["observations"])), budget)
+        self.assertTrue(limited["truncated"])
+        too_small = self.call("extract", budget=2)
+        self.assertEqual(too_small["error"]["code"], "limit")
+        self.assertNotIn("observations", too_small)
+
+    def test_csv_tsv_json_and_technical_text(self):
+        for path, content, selector, expected in (
+            ("values.csv", 'Name,Value\n"A, one",64\n', {"row": 2, "column": "Value"}, "64"),
+            ("values.tsv", "Name\tValue\nA\t64\n", {"row": 2, "column": 2}, "64"),
+            ("value.json", '{"nested":{"a/b": [true]}}', {"pointer": "/nested/a~1b/0"}, True),
+            ("code.sql", "select 1;\n", {"line": 1}, "select 1;"),
+        ):
+            with self.subTest(path=path):
+                (self.root / path).write_text(content, encoding="utf-8")
+                result = run("extract", {"source": {"id": "fixture", "path": path}, "selector": selector},
+                             root=self.root)
+                self.assertEqual(result["observations"][0]["value"], expected)
+        (self.root / "value.json").write_text('{"a":1,"a":2}', encoding="utf-8")
+        result = run("extract", {"source": {"id": "fixture", "path": "value.json"}}, root=self.root)
+        self.assertEqual(result["error"]["code"], "invalid_source")
+
+    def test_passport_binds_agent_and_permission_without_opening_sources(self):
+        first = run("passport", {}, root=self.root, agent="reader")
+        second = run("passport", {}, agent="reader")
+        self.assertNotEqual(first["source"]["revision"], second["source"]["revision"])
+        self.assertEqual(first["observations"][0]["value"]["permissions"]["filesystem"], "scoped")
+        self.assertEqual(second["observations"][0]["value"]["permissions"]["filesystem"], "denied")
+        capabilities = first["observations"][0]["value"]["capabilities"]
+        self.assertEqual(capabilities["text"]["format_status"][".txt"]["status"], "verified")
+        self.assertNotEqual(capabilities["text"]["format_status"][".json"]["status"], "verified")
+        self.assertNotEqual(capabilities["vision"]["format_status"][".pdf"]["status"], "verified")
+        self.assertNotEqual(capabilities["media"]["format_status"][".mp4"]["status"], "verified")
+        self.assertEqual(capabilities["microphone"]["status"], "denied")
+        self.assertNotIn(str(self.root), repr(first))
+
+    def test_compare_tracks_dependency_and_scope(self):
+        path = self.root / "note.md"
+        path.write_text("Power: 90 W.\n", encoding="utf-8")
+        selector = {"line": 1}
+        previous = self.call("extract", selector=selector)
+        path.write_text("Power: 60 W.\n", encoding="utf-8")
+        request = dict(previous=previous, selector=selector,
+                       dependencies={previous["observations"][0]["id"]: ["decision"]})
+        result = self.call("compare", **request)
+        item, = result["observations"]
+        self.assertEqual(item["kind"], "change")
+        self.assertEqual((item["value"]["before"], item["value"]["after"], item["value"]["dependencies"]),
+                         ("Power: 90 W.", "Power: 60 W.", ["decision"]))
+        self.assertEqual(self.call("compare", **request, seen=[item["value"]["event_id"]])["observations"], [])
+        unauthorized = run("compare", {"source": self.source, **request}, root=self.root, agent="different")
+        self.assertFalse(unauthorized["ok"])
+        self.assertNotIn("observations", unauthorized)
+        narrowed = run("compare", {"source": self.source, **request}, root=self.root, settings={"max_source_bytes": 1024})
+        self.assertEqual(narrowed["error"]["code"], "stale")
+
+    def test_compare_first_line_against_an_empty_text_measurement(self):
+        self.source["path"] = "change.txt"
+        path = self.root / "change.txt"
+        path.write_bytes(b"")
+        before = self.call("extract")
+        self.assertEqual(self.call("extract", selector={"line": 1})["error"]["code"], "not_found")
+        path.write_text("New evidence.\n", encoding="utf-8")
+
+        result = self.call("compare", previous=before)
+        self.assertTrue(result["ok"], result)
+        baseline, = before["observations"]
+        self.assertEqual((baseline["kind"], baseline["location"], baseline["value"]),
+                         ("measurement", {"section": "source"}, {"line_count": 0}))
+        self.assertEqual(before["source"]["revision"], sha256(b"").hexdigest())
+        events = {row["value"]["status"]: (row["location"], row["value"]["before"], row["value"]["after"])
+                  for row in result["observations"]}
+        self.assertEqual(events, {"removed": ({"section": "source"}, {"line_count": 0}, None),
+                                  "added": ({"line": 1}, None, "New evidence.")})
+
+        changed_scope = run("compare", {"source": self.source, "previous": before}, root=self.root, agent="other")
+        self.assertEqual(changed_scope["error"]["code"], "stale")
+        self.assertNotIn("observations", changed_scope)
+
+
+if __name__ == "__main__":
+    unittest.main()

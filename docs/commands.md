@@ -1,0 +1,40 @@
+# Senses 0.1 command reference
+
+The Python API and CLI share the `senses.v1` response envelope. `genesis-senses --version` and `genesis_senses.__version__` identify the package release.
+
+```text
+genesis-senses COMMAND [--root DIR] [--agent ID] [--allow-host HOST ...] [--settings FILE]
+```
+
+The CLI reads one UTF-8 JSON object from stdin and writes one UTF-8 JSON object to stdout. It rejects duplicate object keys and nonfinite numbers. The request limit is 8 MiB, and the trusted settings file limit is 64 KiB. Exit code 0 indicates success, 1 indicates a rejected or failed operation, and 2 indicates invalid CLI arguments or input. `--help` and `--version` produce human-readable output.
+
+## Requests
+
+`passport` can be called with `{}`. Use a source object with a logical `id` and a relative `path` for filesystem operations. A source URL uses `url` in place of `path`. URL acquisition requires an HTTPS origin authorized by the host. There is no default filesystem root or host authorization.
+
+```json
+{
+  "source": {"id": "measurements", "path": "pump.txt"},
+  "selector": {"line": 2},
+  "options": {},
+  "budget": 8192
+}
+```
+
+`selector` and `options` are optional objects. The selector addresses an item within the source. Options configure allowed method choices for that provider. Standard core selectors include one-based `line`, `start_line` and `end_line` for text, `heading` for Markdown, row and column selectors for CSV, and an RFC 6901 `pointer` for JSON.
+
+The optional `revision` pins an operation to a SHA-256 source digest. `budget` limits the UTF-8 byte length of the resulting observations array. An omitted or empty selector uses the provider's default for the command.
+
+For `compare`, include the complete earlier `extract` response in `previous`. Keep the logical source, selector, options, and trusted authorization settings the same. The current bytes are read again. The response contains change observations with the two revisions and deterministic event IDs. An optional `dependencies` mapping associates earlier observation IDs with caller-defined identifiers. `seen` accepts prior event IDs that the caller has already processed. The caller must supply the earlier response from its own trusted storage.
+
+## Responses
+
+A successful response contains `schema`, `ok`, `source`, `observations`, and `truncated`. The source includes a logical identifier and revision. An observation includes its own identifier, source, observation time, method and method version, kind, location, value, unit, limitations, and uncertainty. A provider can include `valid_at` when the source supplies a meaningful validity date.
+
+Failures return `schema`, `ok: false`, and `error`, with no evidence. The error object contains `code` and `message`. Machine-readable codes include `invalid_request`, `denied`, `unsupported`, `unavailable`, `limit`, `invalid_source`, `stale`, and `not_found`.
+
+## Provider settings
+
+Pass a trusted JSON file using `--settings` when an optional reader needs a configured local resource. Library callers provide the same mapping through the `settings` argument. Do not put local resource paths or authorization flags in request JSON.
+
+The trusted resource settings used by optional providers include `chromium` for a local browser, `tesseract` and `tessdata` for local OCR, and `asr_model` for a local speech-recognition model. Their availability affects the passport and whether an operation succeeds.
