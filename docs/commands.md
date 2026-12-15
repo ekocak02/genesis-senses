@@ -1,4 +1,4 @@
-# Senses 0.1 command reference
+# Senses command reference
 
 The Python API and CLI share the `senses.v1` response envelope. `genesis-senses --version` and `genesis_senses.__version__` identify the package release.
 

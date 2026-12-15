@@ -54,6 +54,10 @@ else:
 
 The caller supplies the authorized directory, explicit HTTPS host list, and trusted settings. Request JSON cannot grant access. A source location makes an observation inspectable. A location alone does not establish that a claim is true.
 
+## Compare web fields in batches
+
+Senses 0.2 adds `genesis_senses.web.compare_page()` for several named fields on one page and `compare_pages()` for up to eight pages in a single task. The task accepts caller-supplied HTML bytes or URLs on one explicitly allowed HTTPS host. Each page keeps its initial revision and located evidence from the initial and rendered views. Browser rendering requires `browser=True` and a configured runtime. Static evidence remains available when rendering is disabled or fails, and the comparison reports it as incomplete. The single-field `compare_views()` API remains available. [Web and browser guide](docs/web.md#compare-initial-and-rendered-values)
+
 ## Choose providers
 
 | Installation | Adds |
@@ -63,10 +67,13 @@ The caller supplies the authorized directory, explicit HTTPS host list, and trus
 | `python -m pip install '.[vision]'` | The same PDF and raster dependencies for visual workflows |
 | `python -m pip install '.[web]'` | Python Playwright for optional browser rendering |
 | `python -m pip install '.[media]'` | Media decoding and optional local speech recognition libraries |
+| `python -m pip install '.[turkish-asr]'` | Media decoding and the optional CPU runtime for local Turkish speech recognition |
 | `python -m pip install '.[formats]'` | YAML structural parsing |
-| `python -m pip install '.[all]'` | All optional Python provider dependencies |
+| `python -m pip install '.[all]'` | Documents, web, Whisper-based media, and formats dependencies |
 
 Local browsers, Tesseract language packs, and speech-recognition model files are provisioned separately. Installing all Python extras does not install these resources. Senses does not download them during a request.
+
+The separate `turkish-asr` extra uses the Apache-2.0 sherpa-onnx runtime. A trusted caller selects `kulak-tdt` or `zipformer-rnnt` in `settings.asr_backend` and supplies its own local model directory. This route returns a candidate for the selected audio window with uncertainty. `media` and `all` retain their Whisper dependencies. [Speech and media guide](docs/media.md)
 
 The [command reference](docs/commands.md) describes the wire format. Provider guides cover [core text and structured data](docs/core.md), [Office](docs/office.md), [PDF and images](docs/vision.md), [web](docs/web.md), [media](docs/media.md), and [archives and interchange formats](docs/formats.md). The [Cortex bridge](docs/bridge.md) shows how a host can use Senses observations when proposing records. See [security boundaries](SECURITY.md) for host responsibilities.
 
