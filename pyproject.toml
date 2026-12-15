@@ -33,4 +33,4 @@ all = [
 
 [tool.uv.build-backend]
 module-root = ""
-source-include = ["CONTRIBUTING.md", "SECURITY.md", "docs/**", "examples/**", "tests/**", "tools/**"]
+source-include = ["CONTRIBUTING.md", "SECURITY.md", "benchmarks/**", "docs/**", "examples/**", "tests/**", "tools/**"]
