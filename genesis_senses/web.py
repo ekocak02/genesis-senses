@@ -1,6 +1,7 @@
 """Bounded HTML observation and explicitly authorized HTTPS acquisition."""
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from hashlib import sha256
 from html.parser import HTMLParser
 from http.client import HTTPSConnection, HTTPException
@@ -32,6 +33,10 @@ _DATE_KEYS = {"article:published_time", "article:modified_time", "datepublished"
 _META_KEYS = _DATE_KEYS | {"og:site_name", "og:title", "author", "citation_title", "description"}
 _MODES = {"static", "browser", "auto"}
 _WHITESPACE_RUNS = re.compile(r"\s+|\S+")
+_ISO_DATE = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    r"(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})?)?"
+)
 
 
 class _CaptureBytes(bytes):
@@ -282,9 +287,13 @@ def _chunks(node, include_hidden=False):
         if isinstance(part, str):
             yield part
         else:
-            if part.tag in _TEXT or part.tag in {"br", "div", "section"}:
+            if part.hidden and not include_hidden:
+                continue
+            if part.tag in _TEXT or part.tag in {"br", "div", "section", "time"}:
                 yield " "
             yield from _chunks(part, include_hidden)
+            if part.tag == "time":
+                yield " "
 
 
 def _text(node, limit=900, *, include_hidden=False):
@@ -356,6 +365,12 @@ def _location(node, url, rendered, **fields):
         location.update(tag=node.tag, line=node.line, column=node.column)
         if node.attrs.get("id"):
             location["id"] = node.attrs["id"][:256]
+        if node.tag in {"a", "area"} and (target := _reference(node.attrs.get("href"), url)):
+            location["target"] = target
+        if origin := _reference(node.attrs.get("cite"), url):
+            location["cite"] = origin
+        if temporal := _time_value(node):
+            location["datetime"] = temporal
     return location
 
 
@@ -366,6 +381,41 @@ def _target(raw, current):
         return _url(urljoin(current or "", raw))[0]
     except (SensesError, ValueError):
         return None
+
+
+def _reference(raw, current):
+    """Describe an address without treating it as an authorized input."""
+    if (not raw or len(raw) > 2048 or "\\" in raw
+            or any(ord(char) < 32 or ord(char) == 127 for char in raw)):
+        return None
+    raw = raw.strip()
+    if not raw:
+        return None
+    try:
+        joined = urljoin(current or "", raw)
+        parts = urlsplit(joined)
+        if not current and not parts.scheme and not parts.netloc and not raw.startswith("//"):
+            return raw
+        normalized, _ = _url(joined)
+        return normalized + "#" + parts.fragment if parts.fragment else normalized
+    except (SensesError, ValueError):
+        return None
+
+
+def _time_value(node):
+    if node.tag != "time" or node.hidden:
+        return None
+    declared = node.attrs.get("datetime", "").strip()
+    if declared:
+        return declared if len(declared) <= 128 else None
+    value = _text(node, 129)
+    if not _ISO_DATE.fullmatch(value):
+        return None
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
 
 
 def _metadata(node, url, rendered):
@@ -379,19 +429,19 @@ def _metadata(node, url, rendered):
         if key in _META_KEYS and value:
             yield _record(value, _location(node, url, rendered, field=key), rendered,
                           limitations=("Publisher-supplied metadata",))
-    elif node.tag == "time" and not node.hidden and node.attrs.get("datetime"):
-        yield _record(node.attrs["datetime"][:128], _location(node, url, rendered, field="datetime"), rendered,
-                      limitations=("Publisher-supplied metadata",))
+    elif temporal := _time_value(node):
+        yield _record(temporal, _location(node, url, rendered, field="datetime"), rendered,
+                      limitations=("Publisher-supplied time",))
     elif node.tag == "link" and "canonical" in node.attrs.get("rel", "").lower().split():
         target = _target(node.attrs.get("href"), url)
         if target:
             yield _record(target, _location(node, url, rendered, field="canonical", target=target), rendered,
                           limitations=("Claimed origin supplied by the publisher",))
-    elif node.tag == "a" and not node.hidden:
-        target = _target(node.attrs.get("href"), url)
+    elif node.tag in {"a", "area"} and not node.hidden:
+        target = _reference(node.attrs.get("href"), url)
         if target:
             relation = "linked-pdf" if urlsplit(target).path.lower().endswith(".pdf") else "related-link"
-            label = _text(node, 300)
+            label = _text(node, 300) or node.attrs.get("alt", "")[:300]
             yield _record(label or target, _location(node, url, rendered, field=relation, target=target), rendered,
                           limitations=("Candidate link. Destination was not requested",))
 
@@ -518,6 +568,9 @@ def read(content: bytes, suffix: str, *, mode: str, selector: dict, options: dic
     seen = set()
     for node in nodes:
         value = _text(node)
+        location = _location(node, url, rendered)
+        if not value and "id" in selector and phrase is None:
+            value = location.get("target") or location.get("cite") or location.get("datetime", "")
         if not value or (phrase is not None and phrase not in value):
             continue
         if not selector.keys() - {"limit", "view"} and value in seen:
@@ -525,9 +578,9 @@ def read(content: bytes, suffix: str, *, mode: str, selector: dict, options: dic
         seen.add(value)
         limitation = ("Browser DOM capture" if rendered else
                       "Initial HTML visibility is inferred from markup and inline styles. Scripts and stylesheets were not evaluated")
-        fields = {"text_offset": value.index(phrase)} if phrase is not None else {}
-        rows.append(_record(phrase or value, _location(node, url, rendered, **fields), rendered,
-                            limitations=(limitation,)))
+        if phrase is not None:
+            location["text_offset"] = value.index(phrase)
+        rows.append(_record(phrase or value, location, rendered, limitations=(limitation,)))
         if len(rows) == limit:
             break
     if not rows and selector.keys() - {"limit", "view"}:

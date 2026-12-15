@@ -45,6 +45,48 @@ class WebTests(TestCase):
         self.assertIn("https://offsite.example/other", urls)
         self.assertNotIn("file:///tmp/example", urls)
 
+    def test_local_href_is_located_without_opening_or_resolving_a_file(self):
+        fixture = b'<p>Catalog</p>\n<a id="manual" href="../public/manual.pdf#setup">Manual</a>\n' \
+                  b'<a id="unsafe" href="javascript:alert(1)">Unusable address</a>'
+        with patch.object(web, "_download") as acquire:
+            selected, = read(fixture, selector={"id": "manual"})
+            discovered, = read(fixture, mode="discover")
+            unsafe, = read(fixture, selector={"id": "unsafe"})
+            acquire.assert_not_called()
+        for row in (selected, discovered):
+            position = row["location"]
+            self.assertEqual(row["value"], "Manual")
+            self.assertEqual((position["id"], position["line"], position["column"]), ("manual", 2, 1))
+            self.assertEqual(position["target"], "../public/manual.pdf#setup")
+        self.assertNotIn("target", unsafe["location"])
+
+    def test_selected_quotes_keep_their_claimed_origin_and_own_positions(self):
+        fixture = b'<blockquote id="first" cite="reports/original.html">First excerpt</blockquote>\n' \
+                  b'<q id="second" cite="reports/original.html">Second excerpt</q>\n' \
+                  b'<q id="unsafe" cite="file:///tmp/private">Unknown origin</q>'
+        first, = read(fixture, selector={"id": "first"})
+        second, = read(fixture, selector={"id": "second"})
+        unsafe, = read(fixture, selector={"id": "unsafe"})
+        self.assertEqual(first["location"]["cite"], "reports/original.html")
+        self.assertEqual(second["location"]["cite"], first["location"]["cite"])
+        self.assertEqual((first["location"]["line"], second["location"]["line"]), (1, 2))
+        self.assertEqual([first["value"], second["value"]], ["First excerpt", "Second excerpt"])
+        self.assertNotIn("cite", unsafe["location"])
+        remote, = read(fixture, selector={"id": "second"}, settings={"url": "https://example.org/blog/post"})
+        self.assertEqual(remote["location"]["cite"], "https://example.org/blog/reports/original.html")
+
+    def test_date_is_located_separately_from_adjacent_amount(self):
+        fixture = b'<article id="offer">\n<time id="issued" datetime="2026-01-02">January 2</time><span>86 TL</span>\n' \
+                  b'</article>\n<time id="delivered">2026-01-04</time><time>last Thursday</time>'
+        offer, = read(fixture, selector={"id": "offer"})
+        time, = read(fixture, selector={"id": "issued"})
+        dates = [row for row in read(fixture, mode="discover") if row["location"].get("field") == "datetime"]
+        self.assertEqual(offer["value"], "January 2 86 TL")
+        self.assertEqual(time["value"], "January 2")
+        self.assertEqual(time["location"]["datetime"], "2026-01-02")
+        self.assertEqual([(row["value"], row["location"]["id"], row["location"]["line"]) for row in dates],
+                         [("2026-01-02", "issued", 2), ("2026-01-04", "delivered", 4)])
+
     def test_hidden_or_script_text_is_not_extracted(self):
         self.assertNotIn("hidden", [item["value"] for item in read()])
         for phrase in ("Should stay hidden", "scripting text", "does not exist"):
@@ -151,6 +193,19 @@ setTimeout(() => {document.getElementById('price').textContent = 'Price: 42';}, 
         self.assertNotEqual(result["browser"]["revision"], result["source_revision"])
         self.assertEqual({key: result[key]["observations"][0]["value"] for key in ("static", "browser")},
                          {"static": "Price: 40", "browser": "Price: 42"})
+
+    @skipUnless(os.environ.get("SENSES_TEST_CHROMIUM"), "requires an explicitly selected local Chromium executable")
+    def test_isolated_browser_loads_its_user_agent_styles(self):
+        fixture = b'''<!doctype html><html><head><title>Catalog</title>
+<style>h1 {color: navy}</style></head><body><h1>Rendered heading</h1><output id="computed-state"></output>
+<script>
+document.getElementById('computed-state').textContent = ['h1', 'head', 'style'].map(
+    name => getComputedStyle(document.querySelector(name)).display).join(',');
+</script></body></html>'''
+        settings = {"chromium": os.environ["SENSES_TEST_CHROMIUM"]}
+        prepared = web.prepare(fixture, options={"render": "browser"}, settings=settings)
+        value, = read(prepared, selector={"id": "computed-state"})
+        self.assertEqual(value["value"], "block,none,none")
 
     @skipUnless(os.environ.get("SENSES_TEST_CHROMIUM"), "requires an explicitly selected local Chromium executable")
     def test_isolated_browser_captures_dynamic_dom_ui_accessibility_and_screen(self):

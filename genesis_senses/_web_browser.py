@@ -74,10 +74,11 @@ def _launcher(directory, executable):
     resource_names = {"icudtl.dat", "v8_context_snapshot.bin", "snapshot_blob.bin", "libffmpeg.so", "libEGL.so",
                       "libGLESv2.so", "libvulkan.so.1", "libvk_swiftshader.so", "vk_swiftshader_icd.json",
                       "chrome_crashpad_handler", "resources.pak", "chrome_100_percent.pak", "chrome_200_percent.pak",
-                      "headless_lib_data.pak", "locales"}
+                      "headless_command_resources.pak", "headless_lib_data.pak", "headless_lib_strings.pak",
+                      "locales", "hyphen-data"}
     for name in sorted(resource_names):
         resource = path.parent / name
-        if (resource.is_file() or (name == "locales" and resource.is_dir())) and not resource.is_symlink():
+        if (resource.is_file() or (name in {"locales", "hyphen-data"} and resource.is_dir())) and not resource.is_symlink():
             command.extend(("--ro-bind", str(resource), "/browser/" + name))
     command.extend(("--chdir", "/browser", "--", "/browser/" + path.name))
     wrapper = directory / "browser"
@@ -137,6 +138,12 @@ def _capture(data):
             session.route("**/*", _router(url, data["html"], data["assets"]))
             page = session.new_page()
             page.on("dialog", lambda dialog: dialog.dismiss())
+            if page.evaluate("""() => {
+                const heading = document.body.appendChild(document.createElement('h1'));
+                const style = document.head.appendChild(document.createElement('style'));
+                return [heading, document.head, style].map(node => getComputedStyle(node).display);
+            }""") != ["block", "none", "none"]:
+                raise SensesError("unavailable", "Browser user-agent styles could not be loaded")
             page.goto(url, wait_until="domcontentloaded", timeout=6500)
             page.wait_for_timeout(350)
             dom = page.evaluate(_VISIBLE_DOM)
