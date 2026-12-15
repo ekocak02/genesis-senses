@@ -89,11 +89,12 @@ def take(content, suffix, mode="extract", **selector):
     return office.read(content, suffix, mode=mode, selector=selector, options={}, settings={})
 
 
-def formula_book(formula, cache="9"):
+def formula_book(formula, cache="9", *, extra_rows=""):
     entries = xlsx_entries()
     name = "xl/worksheets/sheet1.xml"
     cached = f"<v>{escape(cache)}</v>" if cache is not None else ""
     entries[name] = entries[name].replace("<f>B2*2</f><v>9</v>", f"<f>{escape(formula)}</f>{cached}")
+    entries[name] = entries[name].replace("</sheetData>", extra_rows + "</sheetData>")
     return pack(entries)
 
 
@@ -144,6 +145,47 @@ class OfficeTests(unittest.TestCase):
                 self.assertEqual(detail["value"]["value"], 9)
                 self.assertTrue(check["reason"])
                 self.assertTrue(any("unavailable" in item for item in detail["limitations"]))
+
+    def test_xlsx_formula_check_sums_numeric_rectangles_without_changing_the_cache(self):
+        rows = ('<row r="4"><c r="A4"><v>0.1</v></c><c r="B4"><v>0.2</v></c></row>'
+                '<row r="5"><c r="A5"><v>-3</v></c><c r="B5"><v>7.5</v></c></row>')
+        book = formula_book("SUM(A4:B5)", extra_rows=rows)
+        stored, inference = take(book, ".xlsx", "inspect", sheet="Sales", cell="C2")
+        self.assertEqual(stored["value"]["value"], 9)
+        self.assertEqual(stored["value"]["formula_check"],
+                         {"status": "mismatch", "computed": "4.8", "cached": "9", "references": ["A4", "B4", "A5", "B5"]})
+        self.assertEqual((inference["kind"], inference["value"]), ("inference", stored["value"]["formula_check"]))
+        detail, = take(formula_book("sUm ( $B$5 : $A$4 ) * 10", "48", extra_rows=rows), ".xlsx",
+                       "inspect", sheet="Sales", cell="C2")
+        self.assertEqual(detail["value"]["formula_check"]["status"], "match")
+
+    def test_xlsx_sum_does_not_coerce_missing_or_nonliteral_range_members(self):
+        rows = ('<row r="4"><c r="A4"><v>1</v></c><c r="B4" t="b"><v>1</v></c>'
+                '<c r="C4"><f>C2</f><v>2</v></c><c r="D4"><v>NaN</v></c></row>')
+        for expression, reason in (
+            ("SUM(A4:A5)", "non_literal_reference"), ("SUM(A4:B4)", "non_literal_reference"),
+            ("SUM(A1:A1)", "non_literal_reference"), ("SUM(C4:C4)", "non_literal_reference"),
+            ("SUM(B2:C2)", "non_literal_reference"), ("SUM(D4:D4)", "non_numeric_value"),
+            ("SUM(A2:A2)", "non_literal_reference"), ("SUM(Other!A1:A2)", "unsupported_syntax"),
+            ("SUM(A4)", "unsupported_syntax"), ("SUM(A4:A5,B4:B5)", "unsupported_syntax"),
+        ):
+            with self.subTest(expression=expression):
+                detail, = take(formula_book(expression, extra_rows=rows), ".xlsx", "inspect", sheet="Sales", cell="C2")
+                check = detail["value"]["formula_check"]
+                self.assertEqual((check["status"], check["computed"], check["reason"]), ("uncertain", None, reason))
+                self.assertEqual(detail["value"]["value"], 9)
+
+    def test_xlsx_sum_bounds_range_size_before_reading_cells(self):
+        rows = "".join(f'<row r="{row}"><c r="A{row}"><v>1</v></c></row>' for row in range(4, 69))
+        detail, = take(formula_book("SUM(A4:A67)", "64", extra_rows=rows), ".xlsx", "inspect", sheet="Sales", cell="C2")
+        check = detail["value"]["formula_check"]
+        self.assertEqual((check["status"], check["computed"], len(check["references"])), ("match", "64", 64))
+        for expression, reads in (("SUM(A4:A68)", 0), ("SUM(A1:XFD1048576)", 0), ("SUM(A4:A67)+A4", 64)):
+            with self.subTest(expression=expression):
+                detail, = take(formula_book(expression, extra_rows=rows), ".xlsx", "inspect", sheet="Sales", cell="C2")
+                check = detail["value"]["formula_check"]
+                self.assertEqual((check["status"], check["computed"], check["reason"], len(check["references"])),
+                                 ("uncertain", None, "range_limit", reads))
 
     def test_xlsx_hidden_structure_and_selection(self):
         book = pack(xlsx_entries())

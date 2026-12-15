@@ -140,6 +140,17 @@ def _coordinate(address, *, code="invalid_request"):
     return int(row), column
 
 
+def _cell_rectangle(first, second):
+    try:
+        start, end = _coordinate(first), _coordinate(second)
+    except SensesError:
+        return None
+    top, bottom = sorted((start[0], end[0]))
+    left, right = sorted((start[1], end[1]))
+    addresses = (f"{_column(column)}{row}" for row in range(top, bottom + 1) for column in range(left, right + 1))
+    return (bottom - top + 1) * (right - left + 1), addresses
+
+
 def _integer(value, maximum=_MAX_ROWS):
     _require(type(value) is str and re.fullmatch(r"[0-9]{1,10}", value) and int(value) <= maximum,
              "invalid_source", "Invalid numeric Office attribute.")
@@ -341,7 +352,7 @@ def _xlsx(package, mode, selector):
             expression = formula.text if formula.get("t", "normal") == "normal" else None
             cache = cell.findtext("m:v", namespaces=_NS) if value_type == "number" else None
             details["formula_check"] = _office_formula.check(
-                expression, cache, cache_present=value is not None, read_literal=read_literal)
+                expression, cache, cache_present=value is not None, read_literal=read_literal, rectangle=_cell_rectangle)
         return _cell_observation(suffix, location, details, mode, view)
 
     if position is not None:

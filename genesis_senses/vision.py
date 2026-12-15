@@ -171,10 +171,43 @@ def _ocr_unavailable(location):
                         ("Configure a Tesseract executable and matching local language data.",))
 
 
+def _pixel(image, point, version, content):
+    x, y = point
+    _check(x < image.width and y < image.height, "Pixel lies outside the raster", "not_found")
+    box = [x, y, x + 1, y + 1]
+    # Older Pillow decodes unsigned 16-bit grayscale PNG into the generic I mode.
+    legacy_png16 = (image.mode == "I" and image.format == "PNG" and content[12:16] == b"IHDR"
+                    and content[24:26] == b"\x10\x00")
+    grayscale16 = legacy_png16 or image.mode in {"I;16", "I;16B", "I;16L", "I;16N"}
+    _check(grayscale16 or image.mode not in {"I", "F"}, "Pixel color has no defined RGB range", "unsupported")
+    try:
+        if grayscale16:
+            sample = image.getpixel((x, y))
+            gray = round(sample * 255 / 65535)
+            red = green = blue = gray
+            alpha = 0 if image.info.get("transparency") == sample else 255
+        else:
+            red, green, blue, alpha = image.crop(tuple(box)).convert("RGBA").getpixel((0, 0))
+    except (OSError, ValueError):
+        raise SensesError("invalid_source", "Raster pixel could not be decoded") from None
+    profile = "embedded_profile_not_applied" if image.info.get("icc_profile") else "no_embedded_profile"
+    return _observation("measurement", {"xy": point, "bbox": box, "unit": "px"},
+                        {"pixel": f"#{red:02x}{green:02x}{blue:02x}", "rgb": [red, green, blue], "alpha": alpha},
+                        "pillow.pixel", version,
+                        ("Decoded 8-bit channels in the stored orientation of the first frame.",
+                         "Color management and alpha compositing are not applied."),
+                        uncertainty={"color_profile": profile, "orientation_applied": False, "alpha_composited": False})
+
+
 def _image(content, suffix, mode, selector, options, settings):
-    _check(selector.keys() <= {"bbox"}, "Unknown raster selector")
+    _check(selector.keys() <= {"bbox", "pixel"} and len(selector) <= 1, "Choose one raster selector")
     box = _bbox(selector.get("bbox"))
     strategy, languages = _options(options)
+    point = selector.get("pixel")
+    if "pixel" in selector:
+        _check(type(point) is list and len(point) == 2 and all(type(n) is int and n >= 0 for n in point),
+               "Pixel coordinates must be nonnegative integers")
+        _check(mode != "discover" and strategy != "always", "Pixel measurement requires inspect or extract without OCR")
     Image, version = _pillow()
     try:
         picture = Image.open(BytesIO(content))
@@ -184,6 +217,8 @@ def _image(content, suffix, mode, selector, options, settings):
         width, height = picture.size
         _geometry(width, height)
         _check(picture.format == IMAGE_FORMATS[suffix], "Image bytes do not match the source suffix", "invalid_source")
+        if point is not None:
+            return [_pixel(picture, point, version, content)]
         metadata = _observation("measurement", {}, {"width": width, "height": height, "format": picture.format,
                                                      "frames": getattr(picture, "n_frames", 1)},
                                 "pillow.metadata", version, ("Coordinates use stored image orientation and the first frame.",))

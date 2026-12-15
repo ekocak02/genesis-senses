@@ -8,10 +8,11 @@ import re
 
 _NUMBER = r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?"
 _SIGNED = re.compile(rf"[+-]?{_NUMBER}")
-_TOKEN = re.compile(rf"[ \t]*(?:(?P<ref>\$?[A-Za-z]{{1,3}}\$?[1-9][0-9]{{0,6}})|"
-                    rf"(?P<number>{_NUMBER})|(?P<operator>[+*/()\-]))")
+_TOKEN = re.compile(rf"[ \t]*(?:(?P<sum>SUM)(?=[ \t]*\()|(?P<ref>\$?[A-Z]{{1,3}}\$?[1-9][0-9]{{0,6}})|"
+                    rf"(?P<number>{_NUMBER})|(?P<operator>[+*/():\-]))", re.IGNORECASE | re.ASCII)
 _OPERATIONS = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv}
 _MAX_EXPRESSION, _MAX_TOKENS, _MAX_DEPTH = 256, 64, 8
+_MAX_CELL_USES = 64
 _CONTEXT = Context(prec=34, Emax=64, Emin=-64, traps=[Clamped, DivisionByZero, Inexact,
                                                    InvalidOperation, Overflow, Subnormal, Underflow])
 
@@ -57,10 +58,12 @@ def _tokens(expression):
 
 
 class _Parser:
-    def __init__(self, expression, read_literal):
+    def __init__(self, expression, read_literal, rectangle):
         self.tokens = _tokens(expression)
         self.index = 0
         self.read_literal = read_literal
+        self.rectangle = rectangle
+        self.remaining_cells = _MAX_CELL_USES
         self.references = {}
 
     def _take(self):
@@ -71,6 +74,37 @@ class _Parser:
     def _value(self):
         return self.tokens[self.index][1]
 
+    def _expect(self, kind, value=None):
+        actual, text = self._take()
+        if actual != kind or (value is not None and value != text):
+            raise _Unsupported("unsupported_syntax")
+        return text
+
+    def _reference(self, address):
+        if not self.remaining_cells:
+            raise _Unsupported("range_limit")
+        self.remaining_cells -= 1
+        if address not in self.references:
+            raw = self.read_literal(address)
+            if raw is None:
+                raise _Unsupported("non_literal_reference")
+            self.references[address] = _decimal(raw)
+        return self.references[address]
+
+    def _sum(self):
+        self._expect("operator", "(")
+        first = self._expect("ref")
+        self._expect("operator", ":")
+        end = self._expect("ref")
+        self._expect("operator", ")")
+        cells = self.rectangle(first.replace("$", ""), end.replace("$", ""))
+        if cells is None:
+            raise _Unsupported("invalid_range")
+        size, addresses = cells
+        if size > self.remaining_cells:
+            raise _Unsupported("range_limit")
+        return sum((self._reference(address) for address in addresses), Decimal(0))
+
     def _atom(self, depth):
         negative = False
         while self._value() in ("+", "-"):
@@ -78,13 +112,9 @@ class _Parser:
             negative ^= sign == "-"
         kind, text = self._take()
         if kind == "ref":
-            address = text.replace("$", "").upper()
-            if address not in self.references:
-                raw = self.read_literal(address)
-                if raw is None:
-                    raise _Unsupported("non_literal_reference")
-                self.references[address] = _decimal(raw)
-            result = self.references[address]
+            result = self._reference(text.replace("$", "").upper())
+        elif kind == "sum":
+            result = self._sum()
         elif kind == "number":
             result = _decimal(text)
         elif text == "(":
@@ -119,14 +149,14 @@ class _Parser:
         return value
 
 
-def check(expression, cache, *, cache_present, read_literal):
+def check(expression, cache, *, cache_present, read_literal, rectangle):
     """Compare independently computed arithmetic with the original numeric cache."""
     cached = None
     parser = None
     try:
         if cache_present:
             cached = _decimal(cache)
-        parser = _Parser(expression, read_literal)
+        parser = _Parser(expression, read_literal, rectangle)
         computed = parser.calculate()
     except (DecimalException, _Unsupported) as error:
         reason = str(error) if isinstance(error, _Unsupported) else "arithmetic_limit"

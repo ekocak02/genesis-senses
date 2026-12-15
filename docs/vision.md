@@ -26,6 +26,12 @@ Set trusted `tesseract` and `tessdata` settings to absolute paths to the executa
 
 `pdfium.text` reports the native text layer. Its `uncertainty` includes `visibility_status`, `visible_in_render` and `basis` when an extraction is invisible or unconfirmed, so a response budget can retain the warning with the value. A separate `pdfium.visibility` observation describes the rendering. Non-painting text or a uniform or off-page region returns `mismatch`. Agreement with positioned OCR can return `corroborated`. Ink without corroboration remains `unconfirmed`, because another mark can occupy that region. Visibility refers to the selected PDFium render at 180 DPI. Other viewers may differ. Native text and the visual observation can be inspected at the same coordinates.
 
+## Pixel color
+
+For a raster source, use `inspect` or `extract` with `selector: {"pixel": [3, 5]}`. Coordinates are zero-based from the upper-left corner of the stored first frame. The measurement returns `location.xy`, a one-pixel bounding box and decoded 8-bit `value.rgb` channels, `value.alpha` and `value.pixel` as lowercase `#rrggbb`. Opaque pixels have alpha 255. Unsigned 16-bit grayscale samples are scaled to this range. Scientific integer and floating samples without a defined display range are unsupported.
+
+Pixel measurement uses no OCR. It preserves EXIF orientation as stored, leaves any ICC profile unapplied and reports alpha without compositing. The uncertainty fields surface these viewing limits. A color-managed viewer may show different values.
+
 ## SVG
 
 `discover` reports XML dimensions and the view box. `extract` returns SVG text nodes with their element index and local `x` and `y`, when available. `selector: {"element": "label"}` selects an XML ID. Explicit `display`, `visibility`, or zero opacity attributes and inline styles can mark text hidden. External resources are not resolved. SVG XML observation does not evaluate stylesheet rules, transforms, or the final pixels.

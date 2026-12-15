@@ -134,6 +134,71 @@ class VisionTest(TestCase):
         result = read(picture.getvalue(), ".png", mode="discover")
         self.assertEqual(result[0]["value"]["width"], 100)
 
+    @skipUnless(PIL_AVAILABLE, "optional Pillow unavailable")
+    def test_pixel_measures_stored_rgba_without_profile_or_orientation_transform(self):
+        from PIL import Image
+
+        picture = Image.new("RGBA", (3, 2), (0, 0, 0, 255))
+        picture.putpixel((1, 0), (20, 110, 205, 17))
+        exif = picture.getexif()
+        exif[274] = 6
+        stored = io.BytesIO()
+        picture.save(stored, "PNG", exif=exif, icc_profile=b"synthetic ICC profile bytes")
+        with patch.object(vision, "ocr_image") as ocr:
+            [sample] = read(stored.getvalue(), ".png", selector={"pixel": [1, 0]})
+        ocr.assert_not_called()
+        self.assertEqual(sample["kind"], "measurement")
+        self.assertEqual(sample["location"], {"xy": [1, 0], "bbox": [1, 0, 2, 1], "unit": "px"})
+        self.assertEqual(sample["value"], {"pixel": "#146ecd", "rgb": [20, 110, 205], "alpha": 17})
+        self.assertEqual(sample["uncertainty"]["color_profile"], "embedded_profile_not_applied")
+        self.assertFalse(sample["uncertainty"]["orientation_applied"])
+
+    @skipUnless(PIL_AVAILABLE, "optional Pillow unavailable")
+    def test_pixel_supports_palette_transparency_and_rejects_invalid_coordinates(self):
+        from PIL import Image
+
+        picture = Image.new("P", (2, 2), 0)
+        picture.putpalette([255, 128, 0, 2, 4, 8] + [0] * 762)
+        stored = io.BytesIO()
+        picture.save(stored, "PNG", transparency=0)
+        content = stored.getvalue()
+        [sample] = read(content, ".png", selector={"pixel": [0, 1]}, options={"ocr": "never"})
+        self.assertEqual(sample["value"], {"pixel": "#ff8000", "rgb": [255, 128, 0], "alpha": 0})
+        metadata = read(content, ".png", selector={"bbox": [0, 1, 1, 2]}, options={"ocr": "never"})
+        self.assertEqual(metadata[0]["method"], "pillow.metadata")
+        for selector, expected in (({"pixel": [True, 1]}, "invalid_request"),
+                                   ({"pixel": [2, 0]}, "not_found"),
+                                   ({"pixel": [0, 0], "bbox": [0, 0, 1, 1]}, "invalid_request")):
+            with self.subTest(selector=selector), self.assertRaises(SensesError) as seen:
+                read(content, ".png", selector=selector)
+            self.assertEqual(seen.exception.code, expected)
+
+    @skipUnless(PIL_AVAILABLE, "optional Pillow unavailable")
+    def test_unsigned_16_bit_grayscale_pixel_is_scaled_and_bound_to_source_revision(self):
+        from hashlib import sha256
+        from PIL import Image
+
+        stored = io.BytesIO()
+        image = Image.new("I;16", (2, 1), 0)
+        image.putpixel((1, 0), 32_768)
+        image.save(stored, "PNG")
+        data = stored.getvalue()
+        with TemporaryDirectory() as directory:
+            (Path(directory) / "sample.png").write_bytes(data)
+            result = run("extract", {"source": {"id": "pixel", "path": "sample.png"},
+                                     "selector": {"pixel": [1, 0]}}, root=directory)
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(result["source"], {"id": "pixel", "revision": sha256(data).hexdigest()})
+        [sample] = result["observations"]
+        self.assertEqual(sample["value"], {"pixel": "#808080", "rgb": [128, 128, 128], "alpha": 255})
+        self.assertEqual(sample["source"], result["source"])
+
+        scientific = io.BytesIO()
+        Image.new("I", (1, 1), 32_768).save(scientific, "TIFF")
+        with self.assertRaises(SensesError) as seen:
+            read(scientific.getvalue(), ".tiff", selector={"pixel": [0, 0]})
+        self.assertEqual(seen.exception.code, "unsupported")
+
     def test_tsv_marks_uncertain_tokens_and_preserves_line_groups(self):
         tsv = ("level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
                "5\t1\t1\t1\t1\t1\t10\t20\t4\t6\t52.2\tI8\n"
