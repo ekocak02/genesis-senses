@@ -1,15 +1,15 @@
 # Local audio and video
 
-Install the `media` extra to enable PyAV decoding, sampled video, and local Whisper inference. Standalone UTF-8 SubRip and WebVTT only need the core package. Supported containers are WAV, MP3, M4A, FLAC, Ogg, MP4, MOV, Matroska, and WebM. A particular file may use a codec unavailable in the installed FFmpeg libraries.
+Install the `media` extra to enable PyAV decoding, sampled video, and local Whisper inference. Standalone UTF-8 SubRip and WebVTT only need the core package. Supported containers are WAV, MP3, M4A, FLAC, Ogg, MP4, MOV, Matroska, WebM, and AVI. A particular file may use a codec unavailable in the installed FFmpeg libraries. AVI uses the explicit local demuxer and the same nested I/O restrictions as the other media formats.
 
 | Selector `kind` | Evidence returned |
 | --- | --- |
 | `tracks` | Container duration in milliseconds and stream indices, types, and codec names. This is the default for `discover` on containers. |
-| `scene` | Sparse frame presentation timestamps and the cues that selected them. |
+| `scene` | Frame presentation timestamps, selection cues, and dominant color measurements. |
 | `ocr` | Located text lines from selected video frames, with pixel word boxes and recognition confidence when available. |
 | `subtitle` | Authored text cues at their source intervals. Supports standalone SRT/VTT and text subtitle tracks embedded in supported containers. |
 | `transcript` | Local automatic speech recognition with segment timecodes. |
-| `audio_activity` | RMS activity intervals. These intervals may contain speech, music, or noise. |
+| `audio_activity` | RMS activity intervals and a frequency estimate when an interval contains one sustained dominant tone. |
 
 `start_ms` and `end_ms` select a half-open interval relative to the media timeline. Omit them to inspect the available duration. `stream` selects a container stream index. `frame_ms` requests the first frame at or after the requested time and reports the actual decoded timestamp. Standalone subtitles have no stream or frame selector. Transcription and RMS inspection accept at most 120 seconds per call. Seek to the relevant interval in longer media.
 
@@ -37,12 +37,16 @@ Each segment includes measured decoder scores and the applied thresholds. A cand
 
 Video OCR requires Pillow plus local Tesseract and separately installed language data. Use trusted `tesseract` and `tessdata` settings. `options.ocr_languages` selects a list such as `["tur", "eng"]`. Low-confidence OCR is reported as uncertainty. A detected visual change does not establish what its text says.
 
+Scene observations measure the pixels of a 32 × 32 RGB copy of the decoded frame. The dominant group includes a median `rgb` triplet. A broad hue or neutral `color` label requires at least 60% of the pixels in one group. Below that threshold, `color` is null and the observation still provides the measured fraction and RGB. The label covers the frame as a whole and does not identify the color of an individual object.
+
+An audio activity row supplies `frequency_hz` when analysis of the whole active interval supports an estimate. Audio is downmixed and resampled to 16 kHz. Each window, up to one second, must place at least 90% of its non-DC spectral power around one peak, and the peak must stay within one frequency bin across windows. The estimate covers 20–7000 Hz and requires at least 200 ms of activity. The output reports the minimum peak power fraction, frequency resolution, and variation between windows. Multiple or varying tones can leave only the RMS activity interval, and tones spaced more closely than the analysis resolution may combine.
+
 ## Sparse strategies
 
 - `A` retains every sampled frame on a fixed grid. The default grid interval is five seconds.
 - `B` retains the first sampled frame and substantial color changes. The default probe interval is 500 ms before the sampling cap is applied.
 - `C` also considers localized visual changes, authored subtitle starts, and audio-activity starts on intervals up to 120 seconds. A localized visual change is a cue for inspection, which may or may not reveal text.
 
-Choose the strategy with `options.strategy`. The default is `C`. `options.sample_ms` controls the probe spacing. The reader widens the grid when necessary to stay within 128 probes, with up to 64 extra subtitle or audio cues. `options.limit` bounds the returned observations from 1 to 128. A video OCR request checks up to 24 selected frames. Sparse scans may miss short events. Select a narrower window to inspect its scene boundaries and frame text more closely.
+Choose the strategy with `options.strategy`. The default is `C`. With C, the reader considers every decoded frame in presentation order when stream metadata indicates no more than one frame per second, 16,384 frames, and 512 million decoded pixels. Decoding enforces those frame and pixel budgets. Scene observations label this route `scan: all_frames` and include the selected landmarks. `options.sample_ms` forces grid sampling and controls its spacing. The reader widens the grid when necessary to stay within 128 probes, with up to 64 extra subtitle or audio cues. `options.limit` bounds the returned observations from 1 to 128. A video OCR request checks up to 24 selected frames. Sparse scans may miss short events. Select a narrower window to inspect its scene boundaries and frame text more closely.
 
 This provider reads source bytes supplied by the engine and disables nested demuxer I/O. It does not access physical microphones, cameras, desktop sessions, external playlist members, or remote inference services.

@@ -15,7 +15,7 @@ from .errors import SensesError
 
 _FORMATS = {
     ".wav": "wav", ".mp3": "mp3", ".m4a": "mov", ".flac": "flac", ".ogg": "ogg",
-    ".mp4": "mov", ".mov": "mov", ".mkv": "matroska", ".webm": "matroska",
+    ".mp4": "mov", ".mov": "mov", ".mkv": "matroska", ".webm": "matroska", ".avi": "avi",
 }
 _SUBTITLES = {".srt", ".vtt"}
 SUFFIXES = (*_FORMATS, *sorted(_SUBTITLES))
@@ -27,7 +27,11 @@ _MAX_SPAN = 24 * 60 * 60 * 1000
 _MAX_AUDIO = 120_000
 _MAX_DIMENSION = 4096
 _MAX_SEEK_FRAMES = 4096
+_MAX_SEQUENTIAL_FRAMES = 16_384
+_MAX_SEQUENTIAL_PIXELS = 512_000_000
 _RATE = 16_000
+_TONE_MIN_FRACTION = 0.90
+_COLOR_MIN_FRACTION = 0.60
 _TIMESTAMP = re.compile(r"(?:(\d{2,}):)?([0-5]\d):([0-5]\d)[,.](\d{3})")
 _ASR_MINIMUM = {"average_log_probability": -0.55, "minimum_word_probability": 0.35,
                 "mean_word_probability": 0.65}
@@ -268,6 +272,53 @@ def _activities(samples, start, end):
         yield begin, end
 
 
+def _tone(samples):
+    np = _numpy()
+    values = {"active": True}
+    quality = {"frequency_reported": False, "minimum_peak_power_fraction": None,
+               "required_peak_power_fraction": _TONE_MIN_FRACTION}
+    if len(samples) < _RATE // 5:
+        return values, quality
+    peaks, fractions, resolutions = [], [], []
+    for chunk in np.array_split(samples, math.ceil(len(samples) / _RATE)):
+        tapered = (chunk - float(chunk.mean())) * np.hanning(len(chunk))
+        power = np.abs(np.fft.rfft(tapered)) ** 2
+        total = float(power[1:].sum())
+        if total <= 0:
+            return values, quality
+        peak = int(np.argmax(power[1:])) + 1
+        fraction = float(power[max(1, peak - 2):peak + 3].sum()) / total
+        fractions.append(fraction)
+        resolution = _RATE / len(chunk)
+        resolutions.append(resolution)
+        if 1 < peak < len(power) - 1:
+            left, center, right = np.log(np.maximum(power[peak - 1:peak + 2], np.finfo(float).tiny))
+            curvature = left - 2 * center + right
+            if curvature < 0:
+                peak += float(0.5 * (left - right) / curvature)
+        peaks.append(peak * resolution)
+    minimum, resolution = min(fractions), max(resolutions)
+    spread = max(peaks) - min(peaks)
+    quality.update(minimum_peak_power_fraction=round(minimum, 4), frequency_resolution_hz=round(resolution, 3),
+                   peak_spread_hz=round(spread, 3))
+    if minimum >= _TONE_MIN_FRACTION and 20 <= min(peaks) <= max(peaks) <= 7000 and spread <= resolution:
+        values["frequency_hz"] = round(float(np.median(peaks)), 1)
+        quality["frequency_reported"] = True
+    return values, quality
+
+
+def _activity_rows(samples, start, end, stream, limit):
+    for index, (a, b) in enumerate(_activities(samples, start, end)):
+        if index >= limit:
+            break
+        selected = samples[(a - start) * _RATE // 1000:(b - start) * _RATE // 1000]
+        values, quality = _tone(selected)
+        yield _observation("measurement", "audio-rms", _timed_loc(a, b, stream), values, revision="2",
+                           limitations=("RMS activity can include speech, music, or noise.",
+                                        "A frequency estimate requires a sustained, dominant tone after mono resampling."),
+                           uncertainty=quality)
+
+
 def _resource(path):
     required = ("config.json", "model.bin", "tokenizer.json")
     _require(type(path) is str and Path(path).is_absolute(), "unavailable", "Configure a local ASR model directory.")
@@ -367,26 +418,70 @@ def _frame(container, stream, point):
     return None
 
 
-def _landmarks(container, stream, start, end, options, cues):
+def _can_scan_all(container, stream):
+    if stream.duration is not None and stream.time_base is not None:
+        seconds = stream.duration * float(stream.time_base)
+    else:
+        duration = _duration(container)
+        seconds = duration / 1000 if duration is not None else 0
+    if seconds <= 0:
+        return False
+    count = stream.frames or math.ceil(seconds * float(stream.average_rate or 0))
+    width, height = stream.codec_context.width, stream.codec_context.height
+    return (0 < width <= _MAX_DIMENSION and 0 < height <= _MAX_DIMENSION
+            and 0 < count <= min(seconds, _MAX_SEQUENTIAL_FRAMES)
+            and count * width * height <= _MAX_SEQUENTIAL_PIXELS)
+
+
+def _sequential_frames(container, stream, start, end, cues):
+    if start:
+        _seek(container, stream, start)
+    points = iter(sorted(cues))
+    point = next(points, None)
+    decoded_pixels = 0
+    for index, frame in enumerate(container.decode(stream)):
+        decoded_pixels += frame.width * frame.height
+        _require(index < _MAX_SEQUENTIAL_FRAMES and decoded_pixels <= _MAX_SEQUENTIAL_PIXELS,
+                 "limit", "Sequential video decoding exceeded reader bounds.")
+        _require(0 < frame.width <= _MAX_DIMENSION and 0 < frame.height <= _MAX_DIMENSION,
+                 "limit", "Video dimensions exceed reader bounds.")
+        stamp = _time(container, frame.pts, frame.time_base)
+        if stamp is None or stamp < start:
+            continue
+        if stamp >= end:
+            break
+        triggers = []
+        while point is not None and point <= stamp:
+            triggers.extend(cue for cue in cues[point] if cue not in triggers)
+            point = next(points, None)
+        yield stamp, frame, triggers
+
+
+def _sampled_frames(container, stream, start, end, step, cues):
+    points = sorted(set(_grid(start, end, step, 128)) | set(cues))
+    for point in points:
+        found = _frame(container, stream, point)
+        if found is not None and found[0] < end:
+            yield found[0], found[1], list(cues.get(point, ()))
+
+
+def _landmarks(container, stream, start, end, options, cues, sequential):
     np = _numpy()
     strategy = options.get("strategy", "C")
     step = options.get("sample_ms", 5000 if strategy == "A" else 500)
-    grid = _grid(start, end, step, 128)
-    points = sorted(set(grid) | set(cues))[:256]
+    frames = (_sequential_frames(container, stream, start, end, cues) if sequential
+              else _sampled_frames(container, stream, start, end, step, cues))
     previous, last_time = None, -1
     pending = None
-    for point in points:
-        found = _frame(container, stream, point)
-        if found is None or not last_time <= found[0] < end:
+    for timestamp, frame, triggers in frames:
+        if timestamp < last_time:
             continue
-        timestamp, frame = found
         if timestamp == last_time:
-            pending[2].extend(cue for cue in cues.get(point, ()) if cue not in pending[2])
+            pending[2].extend(cue for cue in triggers if cue not in pending[2])
             continue
         if pending is not None and pending[2]:
             yield pending
         last_time = timestamp
-        triggers = list(cues.get(point, ()))
         if strategy == "A":
             triggers.append("sample")
         else:
@@ -403,6 +498,31 @@ def _landmarks(container, stream, start, end, options, cues):
         pending = (timestamp, frame, triggers)
     if pending is not None and pending[2]:
         yield pending
+
+
+def _dominant_color(image):
+    np = _numpy()
+    pixels = image.reshape(-1, 3).astype(np.int16)
+    red, green, blue = pixels.T
+    high, low = pixels.max(axis=1), pixels.min(axis=1)
+    spread = high - low
+    scale = np.maximum(spread, 1)
+    hue = np.select([high == red, high == green], [(green - blue) / scale, 2 + (blue - red) / scale],
+                    default=4 + (red - green) / scale) * 60 % 360
+    labels = ("red", "orange", "yellow", "green", "cyan", "blue", "purple", "magenta", "black", "gray", "white")
+    classes = np.digitize(hue, [15, 45, 70, 165, 195, 255, 285, 345])
+    classes[classes == 8] = 0
+    neutral = spread <= np.maximum(16, 0.17 * high)
+    classes[neutral] = 9
+    classes[neutral & (low >= 210)] = 10
+    classes[high < 40] = 8
+    counts = np.bincount(classes, minlength=len(labels))
+    winner = counts.argmax()
+    fraction = float(counts[winner]) / len(pixels)
+    rgb = np.rint(np.median(pixels[classes == winner], axis=0)).astype(int).tolist()
+    value = {"color": labels[winner] if fraction >= _COLOR_MIN_FRACTION else None, "rgb": rgb}
+    uncertainty = {"dominant_pixel_fraction": round(fraction, 4), "required_pixel_fraction": _COLOR_MIN_FRACTION}
+    return value, uncertainty
 
 
 def _cues(content, suffix, start, end):
@@ -469,21 +589,29 @@ def _ocr(frame, timestamp, stream, options, settings):
 
 def _video(content, suffix, container, selector, options, settings, start, end, limit, kind):
     stream = _track(container, "video", selector.get("stream"))
+    strategy = options.get("strategy", "C")
     frame_ms = selector.get("frame_ms")
     if frame_ms is not None:
         _require(start <= frame_ms < end, "invalid_request", "The frame lies outside the selected interval.")
         found = _frame(container, stream, frame_ms)
         _require(found is not None and found[0] < end, "not_found", "No frame appears at or after that time.")
         items = ((found[0], found[1], ["requested_frame"]),)
+        scan = "requested_frame"
     else:
-        cues = _cues(content, suffix, start, end) if options.get("strategy", "C") == "C" else {}
-        items = _landmarks(container, stream, start, end, options, cues)
+        cues = _cues(content, suffix, start, end) if strategy == "C" else {}
+        sequential = strategy == "C" and "sample_ms" not in options and _can_scan_all(container, stream)
+        scan = "all_frames" if sequential else "sampled"
+        items = _landmarks(container, stream, start, end, options, cues, sequential)
     rows = []
     for index, (stamp, frame, triggers) in enumerate(items):
         if kind == "scene":
+            image = frame.reformat(width=32, height=32, format="rgb24").to_ndarray()
+            color, quality = _dominant_color(image)
             rows.append(_observation("measurement", "video-landmarks", {"frame_ms": stamp, "stream": stream.index},
-                                     {"strategy": options.get("strategy", "C"), "cues": triggers}, revision=_pyav_version(),
-                                     limitations=("Sparse samples approximate transitions. A visual cue is not text evidence.",)))
+                                     {"strategy": strategy, "cues": triggers, "scan": scan, **color},
+                                     revision=_pyav_version(), uncertainty=quality,
+                                     limitations=("Sampled transitions can miss unprobed frames.",
+                                                  "Color describes the downscaled frame, without inferring what an object depicts.")))
         else:
             rows.extend(_ocr(frame, stamp, stream.index, options, settings))
             if index >= 23:
@@ -540,6 +668,4 @@ def read(content: bytes, suffix: str, *, mode: str, selector: dict, options: dic
         samples = _audio_samples(container, stream, start, end)
         if kind == "transcript":
             return _transcribe(samples, start, end, stream.index, options, settings, limit)
-        return [_observation("measurement", "audio-rms", _timed_loc(a, b, stream.index), {"active": True},
-                             limitations=("RMS activity is not evidence of speech.",))
-                for a, b in list(_activities(samples, start, end))[:limit]]
+        return list(_activity_rows(samples, start, end, stream.index, limit))

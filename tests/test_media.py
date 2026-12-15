@@ -1,7 +1,9 @@
 import importlib.util
 from fractions import Fraction
 import io
+import math
 from pathlib import Path
+import struct
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -9,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 import wave
 
-from genesis_senses import media
+from genesis_senses import media, run
 from genesis_senses.errors import SensesError
 
 
@@ -23,6 +25,18 @@ def silence():
         writer.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
         writer.writeframes(b"\x00\x00" * 16_000)
     return result.getvalue()
+
+
+def audio_tone(frequencies, *, alternate=False):
+    tone = io.BytesIO()
+    with wave.open(tone, "wb") as writer:
+        writer.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
+        samples = []
+        for index in range(32_000):
+            values = (frequencies[index // 16_000],) if alternate else frequencies
+            samples.append(round(9000 * sum(math.sin(2 * math.pi * value * index / 16_000) for value in values)))
+        writer.writeframes(struct.pack("<32000h", *samples))
+    return tone.getvalue()
 
 
 class SubtitleTests(unittest.TestCase):
@@ -77,6 +91,18 @@ class LocalMediaTests(unittest.TestCase):
     def test_short_silent_audio_has_no_activity(self):
         self.assertEqual(read(silence(), ".wav", selector={"kind": "audio_activity"}), [])
 
+    def test_frequency_requires_one_sustained_dominant_tone(self):
+        selector = {"kind": "audio_activity"}
+        row, = read(audio_tone((413.5,)), ".wav", selector=selector)
+        self.assertEqual(row["location"], {"stream": 0, "start_ms": 0, "end_ms": 2000})
+        self.assertAlmostEqual(row["value"]["frequency_hz"], 413.5, delta=0.5)
+        self.assertGreater(row["uncertainty"]["minimum_peak_power_fraction"], 0.90)
+        for frequencies, alternate in (((413.5, 789), False), ((413.5, 789), True)):
+            with self.subTest(alternate=alternate):
+                row, = read(audio_tone(frequencies, alternate=alternate), ".wav", selector=selector)
+                self.assertEqual(row["value"], {"active": True})
+                self.assertFalse(row["uncertainty"]["frequency_reported"])
+
     def test_video_scene_and_requested_frame_have_local_timestamps(self):
         import av
         import numpy as np
@@ -96,6 +122,102 @@ class LocalMediaTests(unittest.TestCase):
         result = read(source, ".mp4", selector={"kind": "scene", "frame_ms": 1250})
         self.assertEqual(result[0]["location"]["frame_ms"], 1250)
 
+    def test_avi_local_track_and_scene_use_explicit_bounded_demuxer(self):
+        import av
+        import numpy as np
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "sequence.avi"
+            with av.open(str(path), "w", format="avi") as video:
+                stream = video.add_stream("mpeg4", rate=4)
+                stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+                for index in range(8):
+                    rgb = (31, 204, 27) if index < 4 else (17, 31, 218)
+                    image = np.full((48, 64, 3), rgb, dtype=np.uint8)
+                    frame = av.VideoFrame.from_ndarray(image, format="rgb24")
+                    video.mux(stream.encode(frame))
+                video.mux(stream.encode())
+            source = {"id": "sequence", "path": path.name}
+            with patch("av.open", wraps=av.open) as opener:
+                discovered = run("discover", {"source": source}, root=folder)
+                extracted = run("extract", {"source": source, "selector": {"kind": "scene"},
+                                            "options": {"strategy": "B"}}, root=folder)
+            self.assertTrue(discovered["ok"], discovered)
+            self.assertTrue(extracted["ok"], extracted)
+            self.assertEqual(discovered["observations"][0]["value"]["duration_ms"], 2000)
+            self.assertEqual([(row["location"]["frame_ms"], row["value"]["color"]) for row in extracted["observations"]],
+                             [(0, "green"), (1000, "blue")])
+            self.assertEqual(len(opener.call_args_list), 2)
+            for opened in opener.call_args_list:
+                self.assertEqual(opened.kwargs["format"], "avi")
+                self.assertEqual(opened.kwargs["options"]["protocol_whitelist"], "pipe")
+                self.assertIs(opened.kwargs["io_open"], media._deny_open)
+
+    def test_full_low_rate_scan_preserves_single_frame_and_next_timestamp(self):
+        import av
+        import numpy as np
+
+        payload = io.BytesIO()
+        with av.open(payload, "w", format="mp4") as video:
+            stream = video.add_stream("mpeg4", rate=Fraction(1, 10))
+            stream.width, stream.height, stream.pix_fmt = 96, 64, "yuv420p"
+            for index in range(720):
+                rgb = (12, 231, 37) if index == 679 else (38, 24, 221)
+                image = np.empty((64, 96, 3), dtype=np.uint8)
+                image[:, :] = rgb
+                frame = av.VideoFrame.from_ndarray(image, format="rgb24")
+                video.mux(stream.encode(frame))
+            video.mux(stream.encode())
+        source = payload.getvalue()
+        result = read(source, ".mp4", mode="discover")
+        self.assertEqual(result[0]["value"]["duration_ms"], 7_200_000)
+        scene = {"kind": "scene"}
+        rows = read(source, ".mp4", selector=scene, options={"strategy": "C"})
+        self.assertEqual([(row["location"]["frame_ms"], row["value"]["color"]) for row in rows],
+                         [(0, "blue"), (6_790_000, "green"), (6_800_000, "blue")])
+        self.assertEqual(rows[1]["value"]["scan"], "all_frames")
+        self.assertTrue(all(abs(actual - expected) < 12
+                            for actual, expected in zip(rows[1]["value"]["rgb"], (12, 231, 37))))
+        sparse = read(source, ".mp4", selector=scene, options={"strategy": "B"})
+        self.assertFalse(any(row["value"]["color"] == "green" for row in sparse))
+        sampled_c = read(source, ".mp4", selector=scene, options={"strategy": "C", "sample_ms": 500})
+        self.assertTrue(all(row["value"]["scan"] == "sampled" for row in sampled_c))
+        self.assertFalse(any(row["value"]["color"] == "green" for row in sampled_c))
+
+    def test_color_measurement_withholds_split_label_and_keeps_rgb(self):
+        import numpy as np
+
+        image = np.full((32, 32, 3), (207, 17, 22), dtype=np.uint8)
+        image[:15] = (28, 35, 192)
+        value, uncertainty = media._dominant_color(image)
+        self.assertIsNone(value["color"])
+        self.assertEqual(value["rgb"], [207, 17, 22])
+        self.assertAlmostEqual(uncertainty["dominant_pixel_fraction"], 17 / 32, places=3)
+        self.assertGreater(uncertainty["required_pixel_fraction"], uncertainty["dominant_pixel_fraction"])
+        image[:10] = (237, 220, 36)
+        image[10:] = (232, 215, 32)
+        value, _ = media._dominant_color(image)
+        self.assertEqual(value["color"], "yellow")
+
+    def test_one_fps_small_video_scans_more_than_4096_frames(self):
+        import av
+        import numpy as np
+
+        payload = io.BytesIO()
+        with av.open(payload, "w", format="mp4") as video:
+            stream = video.add_stream("mpeg4", rate=1)
+            stream.width, stream.height, stream.pix_fmt = 80, 48, "yuv420p"
+            steady = np.full((48, 80, 3), (16, 181, 165), dtype=np.uint8)
+            marker = np.full((48, 80, 3), (229, 28, 183), dtype=np.uint8)
+            for index in range(6000):
+                frame = av.VideoFrame.from_ndarray(marker if index == 5107 else steady, format="rgb24")
+                video.mux(stream.encode(frame))
+            video.mux(stream.encode())
+        rows = read(payload.getvalue(), ".mp4", selector={"kind": "scene"}, options={"strategy": "C"})
+        self.assertEqual([row["location"]["frame_ms"] for row in rows], [0, 5_107_000, 5_108_000])
+        self.assertEqual(rows[1]["value"]["color"], "magenta")
+        self.assertEqual(rows[1]["value"]["scan"], "all_frames")
+
     def test_numpy_word_probability_has_a_numeric_score(self):
         import numpy as np
 
@@ -113,6 +235,20 @@ class ResourceBoundaryTests(unittest.TestCase):
         self.assertLessEqual(len(points), 128)
         self.assertEqual(points[0], 0)
         self.assertGreater(points[-1], 7_100_000)
+
+    def test_full_scan_admission_bounds_frame_count_rate_and_pixels(self):
+        track = SimpleNamespace(duration=7200, time_base=Fraction(1), frames=0, average_rate=Fraction(1, 10),
+                                codec_context=SimpleNamespace(width=640, height=360))
+        self.assertTrue(media._can_scan_all(None, track))
+        track.codec_context.width, track.codec_context.height = 80, 48
+        track.duration, track.frames = 17_000, 16_385
+        self.assertFalse(media._can_scan_all(None, track))
+        track.frames = 720
+        track.duration = 719
+        self.assertFalse(media._can_scan_all(None, track))
+        track.duration = 7200
+        track.codec_context.width, track.codec_context.height = 1280, 720
+        self.assertFalse(media._can_scan_all(None, track))
 
     def test_model_needs_a_local_tokenizer_and_requests_local_files_only(self):
         with TemporaryDirectory() as folder:
