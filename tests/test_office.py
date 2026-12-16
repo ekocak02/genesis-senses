@@ -248,6 +248,29 @@ class OfficeTests(unittest.TestCase):
             take(doc, ".odt", paragraph=1)
         self.assertEqual(failure.exception.code, "limit")
 
+    def test_ods_repeated_cell_crossing_hidden_columns_matches_direct_read(self):
+        book = odf('<office:spreadsheet><table:table table:name="Sales">'
+                   '<table:table-column table:visibility="collapse"/><table:table-column/>'
+                   '<table:table-row><table:table-cell table:number-columns-repeated="2" '
+                   'office:value-type="float" office:value="5"/></table:table-row>'
+                   '</table:table></office:spreadsheet>')
+        self.assertEqual(take(book, ".ods"), take(book, ".ods", cell="B1"))
+        self.assertEqual(take(book, ".ods", "inspect", cell="A1")[0]["value"]["visibility"], "hidden")
+
+    def test_ods_repeated_rows_and_columns_are_visible_in_row_order_up_to_limit(self):
+        book = odf('<office:spreadsheet><table:table table:name="Sales">'
+                   '<table:table-column/><table:table-column table:visibility="collapse" '
+                   'table:number-columns-repeated="2"/><table:table-column/>'
+                   '<table:table-row table:visibility="filter" table:number-rows-repeated="2">'
+                   '<table:table-cell office:value-type="float" office:value="7"/></table:table-row>'
+                   '<table:table-row table:number-rows-repeated="1048574">'
+                   '<table:table-cell table:number-columns-repeated="4" office:value-type="float" office:value="5"/>'
+                   '<table:table-cell office:value-type="float" office:value="9"/></table:table-row>'
+                   '</table:table></office:spreadsheet>')
+        values = [(item["location"]["cell"], item["value"]) for item in take(book, ".ods")]
+        self.assertEqual(values, [(f"{col}{row}", value) for row in range(3, 7)
+                                  for col, value in (("A", 5), ("D", 5), ("E", 9))])
+
     def test_ods_style_marks_worksheet_hidden(self):
         content = f'<office:document-content xmlns:office="{O}" xmlns:table="{T}" xmlns:style="{ST}">' \
                   '<office:automatic-styles><style:style style:family="table" style:name="Hidden">' \

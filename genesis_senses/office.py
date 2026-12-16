@@ -1,7 +1,9 @@
 """Read stored Office contents and check a bounded grammar of XLSX arithmetic."""
 
+from bisect import bisect_left
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
+from itertools import islice
 from math import isfinite
 from pathlib import PurePosixPath
 import posixpath
@@ -642,16 +644,38 @@ def _ods(package, mode, selector):
         row = _segment_item(rows, row_number)
         cell = _segment_item(_ods_cells(row), column_number) if row is not None else None
         return [extract(row_number, column_number, cell, row)]
-    results = []
-    if chosen["visibility"] == "visible":
-        for first, _, row in rows:
-            if not visible(row):
+    if chosen["visibility"] != "visible":
+        return []
+
+    spans = [(start, end) for start, end, node in columns if visible(node)]
+    # Undeclared columns following the last declaration are visible by default.
+    last = columns[-1][1] if columns else 0
+    if last < _MAX_COLUMNS:
+        spans.append((last + 1, _MAX_COLUMNS))
+
+    def visible_cells(row):
+        for start, end, cell in _ods_cells(row):
+            if _q("office:value-type") not in cell.attrib:
                 continue
-            for column, _, cell in _ods_cells(row):
-                if visible(_segment_item(columns, column)) and _q("office:value-type") in cell.attrib:
-                    results.append(extract(first, column, cell, row))
-                    if len(results) == _DEFAULT_ITEMS:
-                        return results
+            index = bisect_left(spans, start, key=lambda span: span[1])
+            while index < len(spans) and spans[index][0] <= end:
+                left, right = spans[index]
+                for number in range(max(start, left), min(end, right) + 1):
+                    yield number, cell
+                index += 1
+
+    results = []
+    for first, last, row in rows:
+        if not visible(row):
+            continue
+        cells = list(islice(visible_cells(row), _DEFAULT_ITEMS - len(results)))
+        if not cells:
+            continue
+        for number in range(first, last + 1):
+            for column, cell in cells:
+                results.append(extract(number, column, cell, row))
+                if len(results) == _DEFAULT_ITEMS:
+                    return results
     return results
 
 
