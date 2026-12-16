@@ -1,6 +1,7 @@
 """Read UTF-8 text, Markdown, delimited tables and JSON from explicit bytes."""
 
 import csv
+from decimal import Decimal, InvalidOperation
 from io import StringIO
 import json
 import re
@@ -40,9 +41,10 @@ def _range(selector, label, count, mode):
         first, last = 1, min(count, 20 if mode == "inspect" else _MAX_ITEMS)
         return range(first, last + 1), last < count
     _require(type(first) is int and type(last) is int and 1 <= first <= last)
-    _require(last <= count, "Requested position was not found", "not_found")
+    if mode != "compare":
+        _require(last <= count, "Requested position was not found", "not_found")
     _require(last - first < _MAX_ITEMS, "Select a smaller range", "limit")
-    return range(first, last + 1), False
+    return range(first, min(last, count) + 1), False
 
 
 def _headings(lines):
@@ -117,6 +119,8 @@ def _table(text, suffix, mode, selector):
         row = rows[number - 1]
         location, value = {"row": number}, row
         if column is not None:
+            if mode == "compare" and column > len(row):
+                continue
             _require(column <= len(row), "Cell was not found in the selected row", "not_found")
             location["column"], value = column, row[column - 1]
         output.append(_observation(method, location, value, limits if index == 0 else ()))
@@ -132,6 +136,23 @@ def _unique(pairs):
 
 def _constant(_value):
     raise ValueError("Invalid JSON constant")
+
+
+class _InexactFloat(float):
+    """Mark a number whose decimal value would change in the JSON response."""
+
+
+def _json_float(token):
+    number = float(token)
+    return number if Decimal(token) == Decimal(repr(number)) else _InexactFloat(number)
+
+
+def _check_precision(value):
+    if isinstance(value, _InexactFloat):
+        raise SensesError("unsupported", "JSON number cannot be represented without precision loss")
+    if isinstance(value, (dict, list)):
+        for part in value.values() if isinstance(value, dict) else value:
+            _check_precision(part)
 
 
 def _pointer(value, pointer):
@@ -152,9 +173,9 @@ def _pointer(value, pointer):
 def _json_document(text, mode, selector):
     _require(selector.keys() <= {"pointer"})
     try:
-        value = json.loads(text, object_pairs_hook=_unique, parse_constant=_constant)
+        value = json.loads(text, object_pairs_hook=_unique, parse_constant=_constant, parse_float=_json_float)
         json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    except (ValueError, RecursionError) as error:
+    except (ValueError, InvalidOperation, RecursionError) as error:
         raise SensesError("invalid_source", "Invalid JSON document") from error
     pointer = selector.get("pointer", "")
     value = _pointer(value, pointer)
@@ -167,13 +188,14 @@ def _json_document(text, mode, selector):
             limitation = ("Only the first 100 keys are listed",) if size > 100 else ()
         else:
             value = {"type": "array", "size": size}
+    _check_precision(value)
     return [_observation("json", {"pointer": pointer}, value, limitation)]
 
 
 def read(content: bytes, suffix: str, *, mode: str, selector: dict, options: dict, settings: dict) -> list[dict]:
     """Read structured positions and preserve extracted text without interpretation."""
     _require(not options, "This provider does not take options")
-    _require(mode in ("discover", "inspect", "extract"), "Invalid text reading mode")
+    _require(mode in ("discover", "inspect", "extract", "compare"), "Invalid text reading mode")
     try:
         text = content.decode("utf-8-sig", errors="strict")
         if "\0" in text:

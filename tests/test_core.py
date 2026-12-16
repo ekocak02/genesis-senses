@@ -145,6 +145,39 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(capabilities["microphone"]["status"], "denied")
         self.assertNotIn(str(self.root), repr(first))
 
+    def test_compare_preserves_surviving_positions_when_a_range_shrinks(self):
+        for suffix, label in (("txt", "line"), ("md", "line"), ("csv", "row"), ("tsv", "row")):
+            with self.subTest(suffix=suffix):
+                self.source["path"] = "values." + suffix
+                path = self.root / self.source["path"]
+                selector = {"start_" + label: 1, "end_" + label: 3}
+                path.write_text("A\nB\nC\n", encoding="utf-8")
+                previous = self.call("extract", selector=selector)
+                deps = {row["id"]: [name] for row, name in zip(previous["observations"], "ABC", strict=True)}
+                path.write_text("A\nB2\n", encoding="utf-8")
+                self.assertEqual(self.call("extract", selector=selector)["error"]["code"], "not_found")
+                result = self.call("compare", selector=selector, previous=previous, dependencies=deps)
+                events = [(row["location"][label], row["value"]["status"], row["value"]["dependencies"])
+                          for row in result["observations"]]
+                self.assertEqual(events, [(2, "modified", ["B"]), (3, "removed", ["C"])])
+
+    def test_compare_skips_only_the_missing_cell_in_a_ragged_table(self):
+        for suffix, separator in (("csv", ","), ("tsv", "\t")):
+            with self.subTest(suffix=suffix):
+                self.source["path"] = "table." + suffix
+                path = self.root / self.source["path"]
+                selector = {"start_row": 2, "end_row": 4, "column": "value"}
+                path.write_text("key,value\na,1\nb,2\nc,3\n".replace(",", separator), encoding="utf-8")
+                previous = self.call("extract", selector=selector)
+                deps = {row["id"]: [name] for row, name in zip(previous["observations"], "abc", strict=True)}
+                path.write_text("key,value\na,1\nb\nc,4\n".replace(",", separator), encoding="utf-8")
+                self.assertEqual(self.call("extract", selector=selector)["error"]["code"], "not_found")
+                result = self.call("compare", selector=selector, previous=previous, dependencies=deps)
+                events = [(row["location"], row["value"]["status"], row["value"]["after"], row["value"]["dependencies"])
+                          for row in result["observations"]]
+                self.assertEqual(events, [({"row": 3, "column": 2}, "removed", None, ["b"]),
+                                          ({"row": 4, "column": 2}, "modified", "4", ["c"])])
+
     def test_compare_tracks_dependency_and_scope(self):
         path = self.root / "note.md"
         path.write_text("Power: 90 W.\n", encoding="utf-8")

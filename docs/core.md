@@ -39,6 +39,8 @@ Built-in text readers require UTF-8 and accept a UTF-8 BOM. They preserve values
 | CSV and TSV | Row and column counts with header labels | `row` or `start_row` and `end_row`, optionally `column` as a one-based number or a unique exact header. Row 1 is the first CSV record, including its headers. |
 | JSON | Object keys, array sizes, or a scalar | `pointer` is a JSON Pointer. The empty pointer addresses the root. `extract` preserves the full selected value. |
 
+The whole JSON source must be valid, with unique keys and finite numbers. Decimal precision checks apply only to emitted values, so a high-precision price does not block reading a sibling name or listing keys. Integer tokens retain integer precision. For decimal and exponent tokens, Senses checks that serializing the parsed number preserves its decimal value. Equivalent spellings such as `2.340` and `234e-2` are accepted. If serialization would round a value or turn a nonzero value into zero, the request returns `unsupported` without observations. Use strings when the source requires arbitrary decimal precision.
+
 Unselected text inspection shows the first 20 lines or rows. Default extraction is bounded to the first 1,000. Explicit ranges can address more distant positions. Formula evaluation, document rendering, OCR, and inference belong to their respective providers.
 
 Inspecting or extracting empty text without a selector returns a source-level measurement with `line_count` set to `0`. Requesting a line in that source returns `not_found`.

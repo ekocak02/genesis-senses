@@ -404,6 +404,9 @@ def _run(command, data, root, agent, allow_hosts, settings, transcriber, provide
     read_options = ({key: value for key, value in options.items() if key not in ("render", "browser_assets", "screenshot")}
                     if suffix == ".pdf" and "url" in source else options)
     resources = {"transcriber": selection} if selection is not None and provider.__name__ == f"{__package__}.media" else {}
+    # Keep the extract binding, but let the text reader retain surviving range positions.
+    if previous is not None and provider is text and suffix != ".json":
+        mode = "compare"
     try:
         rows = provider.read(content, suffix, mode=mode, selector=selector, options=read_options, settings=settings, **resources)
     except SensesError as error:
