@@ -99,6 +99,13 @@ class FormatTests(unittest.TestCase):
         with self.assertRaises(SensesError):
             read(".7z", raw[:-1] + b"x")
 
+    def test_rtf_line_breaks_do_not_renumber_paragraphs(self):
+        data = rb"{\rtf1\ansi A\line B\par C}"
+        overview, = read(".rtf", data, mode="discover")
+        self.assertEqual(overview["value"]["paragraphs"], 2)
+        self.assertEqual(read(".rtf", data, {"paragraph": 1})[0]["value"], "A\nB")
+        self.assertEqual(read(".rtf", data, {"paragraph": 2})[0]["value"], "C")
+
     def test_structured_text_rejects_active_features(self):
         xml = b'<invoice><amount currency="USD">42</amount></invoice>'
         self.assertEqual(read(".xml", xml, {"element": 2})[0]["value"]["text"], "42")

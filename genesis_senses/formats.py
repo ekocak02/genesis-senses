@@ -404,7 +404,15 @@ def _rtf_paragraphs(content):
     source = content.decode("cp1252").strip()
     _require(source.startswith("{\\rtf1") and source.endswith("}"), "Expected an RTF 1 document")
     stack = []
+    paragraphs = []
     pieces = []
+
+    def finish_paragraph():
+        text = "".join(pieces).strip()
+        if text:
+            paragraphs.append(text)
+        pieces.clear()
+
     end = 0
     fallback = 0
     for token in _RTF_TOKEN.finditer(source):
@@ -436,8 +444,10 @@ def _rtf_paragraphs(content):
                          "Unsupported RTF Unicode code point", "unsupported")
                 pieces.append(chr(code % 65536))
                 fallback = stack[-1][1]
-            elif word in {"par", "line", "tab"}:
-                pieces.append({"par": "\n", "line": "\n", "tab": "\t"}[word])
+            elif word == "par":
+                finish_paragraph()
+            elif word in {"line", "tab"}:
+                pieces.append("\n" if word == "line" else "\t")
             elif word is not None:
                 _require(word in _RTF_FORMAT or (word == "rtf" and argument == "1")
                          or (word == "ansicpg" and argument == "1252"), "Unsupported RTF control word", "unsupported")
@@ -453,7 +463,8 @@ def _rtf_paragraphs(content):
                 fallback -= skipped
                 pieces.append(text[skipped:])
     _require(not stack and end == len(source), "Unbalanced RTF input")
-    return [line.strip() for line in "".join(pieces).splitlines() if line.strip()]
+    finish_paragraph()
+    return paragraphs
 
 
 def _rtf(content, mode, selector):

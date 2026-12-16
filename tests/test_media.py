@@ -54,6 +54,14 @@ class SubtitleTests(unittest.TestCase):
         self.assertEqual(rows[0]["value"], "Anchor title")
         self.assertEqual(rows[0]["location"]["start_ms"], 6784200)
 
+    def test_webvtt_ignores_whitespace_blocks_and_keeps_the_next_cue(self):
+        data = b"WEBVTT\n\n   \n\n00:01.000 --> 00:02.000\nHi\n"
+        for mode in ("discover", "extract"):
+            with self.subTest(mode=mode):
+                cue, = read(data, ".vtt", mode=mode)
+                self.assertEqual(cue["value"], "Hi")
+                self.assertEqual(cue["location"], {"start_ms": 1000, "end_ms": 2000})
+
     def test_malformed_timestamp_and_unrequested_paths_are_rejected(self):
         with self.assertRaises(SensesError):
             read(b"1\n00:02,000 --> 00:01,000\nWrong interval\n", ".srt")

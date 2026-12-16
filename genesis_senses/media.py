@@ -153,7 +153,7 @@ def _text_cues(content, suffix):
     if suffix == ".vtt":
         _require(re.match(r"^WEBVTT(?:[ \t][^\n]*)?(?:\n|$)", text), "invalid_source", "Missing WebVTT header.")
     for block in re.split(r"\n[ \t]*\n", text.strip()):
-        lines = block.strip("\n").splitlines()
+        lines = block.lstrip().splitlines()
         if not lines or (suffix == ".vtt" and lines[0].split(maxsplit=1)[0] in ("WEBVTT", "NOTE", "STYLE", "REGION")):
             continue
         if "-->" not in lines[0] and len(lines) > 1:
