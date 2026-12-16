@@ -33,6 +33,8 @@ Successful local reads also return an opaque `generation` at the top level. It i
 
 Built-in text readers require UTF-8 and accept a UTF-8 BOM. They preserve values as observed and validate locators before reporting success.
 
+The exact, case-sensitive local filenames `LICENSE` and `SHA256SUMS` use the plain-text line reader, which rejects NUL characters and invalid UTF-8. Reading `SHA256SUMS` reports its lines and opens only the manifest file. Hash and signature verification are separate operations outside this reader.
+
 | Format | Discover | Inspect and extract |
 |---|---|---|
 | Text, Markdown, logs and source files | Line count, with Markdown headings | `line` or `start_line` and `end_line`, all one-based. Markdown also accepts one unambiguous `heading`. |

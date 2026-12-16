@@ -69,6 +69,68 @@ class CoreTests(unittest.TestCase):
         result = run("extract", {"source": self.source}, root=self.root, settings={"max_source_bytes": 2})
         self.assertEqual(result["error"]["code"], "limit")
 
+    def test_named_plain_text_uses_original_bytes_and_line_selectors(self):
+        (self.root / "dist").mkdir()
+        manifest_line = f"{'0' * 64}  ../missing.whl"
+        for name, line in (("LICENSE", "Lisans koşulları"), ("dist/SHA256SUMS", manifest_line)):
+            with self.subTest(name=name):
+                self.source["path"] = name
+                raw = ("\ufeff" + line + "\r\n").encode("utf-8")
+                path = self.root / name
+                path.write_bytes(raw)
+                catalog = self.call("discover")
+                self.assertTrue(catalog["ok"], catalog)
+                self.assertEqual(catalog["source"]["revision"], sha256(raw).hexdigest())
+                self.assertEqual(catalog["observations"][0]["value"], {"lines": 1, "headings": []})
+                pins = {"revision": catalog["source"]["revision"], "generation": catalog["generation"]}
+                for command in ("inspect", "extract"):
+                    result = self.call(command, selector={"line": 1}, **pins)
+                    self.assertTrue(result["ok"], result)
+                    row, = result["observations"]
+                    self.assertEqual((row["method"], row["location"], row["value"]), ("text", {"line": 1}, line))
+
+                raw_after = raw + b"Added line\r\n"
+                path.write_bytes(raw_after)
+                stale = self.call("extract", selector={"line": 1}, **pins)
+                self.assertEqual(stale["error"]["code"], "stale")
+                self.assertNotIn("observations", stale)
+                change = self.call("compare", selector={"line": 1}, previous=result)
+                self.assertTrue(change["ok"], change)
+                event, = change["observations"]
+                self.assertEqual(event["value"]["status"], "revision_changed")
+                self.assertEqual(event["value"]["current_revision"], sha256(raw_after).hexdigest())
+                restored = path.with_name("replacement.txt")
+                restored.write_bytes(raw)
+                restored.replace(path)
+                stale = self.call("compare", selector={"line": 1}, previous=result)
+                self.assertEqual(stale["error"]["code"], "stale")
+                self.assertNotIn("observations", stale)
+
+    def test_named_plain_text_respects_filename_scope_and_text_limits(self):
+        source = {"source": {"id": "fixture", "path": "LICENSE"}}
+        self.assertEqual(run("extract", source)["error"]["code"], "denied")
+        (self.root / "LICENSE").symlink_to("license")
+        (self.root / "license").write_bytes(b"Unknown name")
+        self.assertEqual(run("extract", source, root=self.root)["error"]["code"], "denied")
+        for name in ("license", "UNKNOWN", "SHA256SUMS-old", "SHA256SUMS.sig"):
+            with self.subTest(name=name), patch.object(engine, "_read_file") as opened:
+                (self.root / name).write_bytes(b"Unknown name")
+                result = run("extract", {"source": {"id": "fixture", "path": name}}, root=self.root)
+                self.assertEqual(result["error"]["code"], "unsupported")
+                self.assertNotIn("observations", result)
+                opened.assert_not_called()
+
+        for name, raw in (("LICENSE", b"Text\0more text"), ("SHA256SUMS", b"\xff\xd8\xff")):
+            with self.subTest(name=name):
+                path = self.root / name
+                path.unlink(missing_ok=True)
+                path.write_bytes(raw)
+                source = {"source": {"id": "fixture", "path": name}}
+                for settings, code in (({}, "invalid_source"), ({"max_source_bytes": 1}, "limit")):
+                    result = run("extract", source, root=self.root, settings=settings)
+                    self.assertEqual(result["error"]["code"], code)
+                    self.assertNotIn("observations", result)
+
     def test_special_sources_are_rejected_before_opening_the_leaf(self):
         if not hasattr(os, "mkfifo"):
             self.skipTest("FIFOs need POSIX")

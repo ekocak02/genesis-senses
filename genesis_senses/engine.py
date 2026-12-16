@@ -33,6 +33,7 @@ _OPTIONAL = {"unit", "uncertainty", "valid_at"}
 _OBSERVATION_FIELDS = _REQUIRED | {"id", "source", "observed_at", "unit", "uncertainty"}
 _RESPONSE_FIELDS = {"schema", "ok", "source", "observations", "truncated"}
 _PROVIDERS = ("office", "vision", "media", "web", "formats")
+_PLAIN_TEXT_BASENAMES = {"LICENSE", "SHA256SUMS"}
 _EXTRAS = {"office": (), "vision": ("pypdfium2", "Pillow"), "media": ("av", "faster-whisper"),
            "web": ("playwright",), "formats": ("PyYAML",)}
 
@@ -228,7 +229,7 @@ def _main_source(source, root, hosts, options, settings, maximum):
         _require(root is not None, "denied", "Filesystem access requires an authorized workspace")
         path = source["path"]
         parts = _local_path(path)
-        suffix = PurePosixPath(path).suffix.lower()
+        suffix = ".txt" if parts[-1] in _PLAIN_TEXT_BASENAMES else PurePosixPath(path).suffix.lower()
         reader = _reader(suffix)
         content, generation = _read_file(root, parts, maximum, with_generation=True)
         if suffix in (".html", ".htm") and hasattr(reader, "prepare"):
