@@ -125,6 +125,14 @@ class WebRoundTwoTests(TestCase):
                          ("different", "located", "not_found"))
         self.assertEqual(result["fields"]["missing"]["status"], "no_evidence")
 
+    def test_rendered_only_price_does_not_imply_static_evidence(self):
+        with patch.object(_web_browser, "capture", return_value=packet()):
+            result = web.compare_page(b"<p>Loading</p>", selectors={"price": SELECTORS["price"]}, browser=True)
+        price = result["fields"]["price"]
+        self.assertEqual((result["status"], price["status"]), ("complete", "different"))
+        self.assertEqual((price["static"]["status"], price["static"]["observations"]), ("not_found", []))
+        self.assertEqual(observation(price, "browser")["value"], "42 TL")
+
     def test_task_requests_two_slots_only_for_local_bytes_without_assets(self):
         selectors = {"price": SELECTORS["price"]}
         local = {name: {"source": INITIAL, "selectors": selectors} for name in ("a", "b")}

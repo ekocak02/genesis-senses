@@ -28,7 +28,7 @@ jobs:
       - name: Check public sources
         run: python tools/check_public.py .
       - name: Test the core checkout
-        run: python -m unittest discover -s tests -v
+        run: python -m tools.ci_tests core
       - name: Build and install the wheel without extras
         run: |
           python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
@@ -65,7 +65,7 @@ jobs:
           "$RUNNER_TEMP/senses-venv/bin/python" -m pip install "${wheels[0]}[$SENSES_EXTRA]"
           echo "$RUNNER_TEMP/senses-venv/bin" >> "$GITHUB_PATH"
       - name: Run provider and transport tests
-        run: python -m unittest discover -s tests -v
+        run: python -m tools.ci_tests ${{ matrix.extra }}
       - name: Check installed API
         working-directory: ${{ runner.temp }}
         run: python -I "$GITHUB_WORKSPACE/examples/quickstart.py"

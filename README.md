@@ -17,6 +17,8 @@ python -m examples.quickstart
 python -m unittest discover -s tests -v
 ```
 
+The example reads line 2 of a temporary text file, prints the value and its SHA-256 source revision, edits the file and checks that the old revision returns `stale`. It verifies where the text came from. The actual pump flow needs independent verification.
+
 To install the CLI, run `python -m pip install .` in a virtual environment. Both `genesis-senses` and `python -m genesis_senses` accept the same arguments. The source builds with the `uv_build` PEP 517 backend. With a matching `uv` already installed, `uv --offline --no-config build` builds the source archive and wheel locally.
 
 ```sh
@@ -39,11 +41,12 @@ response = run(
     {"source": {"id": "guide", "path": "guide.txt"}, "selector": {"line": 2}},
     root=Path("documents"),
 )
-if response["ok"]:
-    for observation in response["observations"]:
-        print(observation["location"], observation["value"])
-else:
-    print(response["error"]["code"])
+if not response["ok"]:
+    raise RuntimeError(response["error"]["code"])
+rows = response["observations"]
+if response["truncated"] or len(rows) != 1 or rows[0]["location"] != {"line": 2}:
+    raise RuntimeError("Expected complete evidence for line 2")
+print(response["source"]["revision"], rows[0]["location"], rows[0]["value"])
 ```
 
 | Operation | Result |

@@ -33,9 +33,13 @@ def main():
         (root / "pump.txt").write_bytes(content)
         discovery = run("discover", {"source": request["source"]}, root=root)
         require(discovery["ok"] and discovery["source"]["revision"] == revision, "Discovery revision mismatch")
+        request["revision"] = revision
         extracted = run("extract", request, root=root)
         require(extracted["ok"] and extracted["source"]["revision"] == revision, "Extraction revision mismatch")
-        require("Flow: 12 litres per minute" in json.dumps(extracted["observations"]), "Expected line not extracted")
+        require(extracted["truncated"] is False, "Incomplete extraction")
+        rows = extracted["observations"]
+        require(len(rows) == 1 and rows[0]["location"] == request["selector"]
+                and rows[0]["value"] == "Flow: 12 litres per minute", "Expected line not extracted")
 
         try:
             installed_version = version("genesis-senses")
@@ -47,10 +51,18 @@ def main():
             require(executable is not None, "Console entry point is missing")
             for entry in ([sys.executable, "-I", "-m", "genesis_senses"], [executable]):
                 status, found = cli([*entry, "extract", "--root", str(root)], request, root)
-                require(status == 0 and found["ok"] and found["source"] == extracted["source"],
+                require(status == 0 and found["ok"] and found["source"] == extracted["source"]
+                        and found["truncated"] is False and len(found["observations"]) == 1
+                        and found["observations"][0]["id"] == rows[0]["id"],
                         "Installed entry point returned different evidence")
                 status, denial = cli([*entry, "extract"], request, root)
                 require(status == 1 and denial["error"]["code"] == "denied", "Request without root was not denied")
+
+        (root / "pump.txt").write_bytes(content.replace(b"12", b"14"))
+        stale = run("extract", request, root=root)
+        require(not stale["ok"] and stale["error"]["code"] == "stale" and "observations" not in stale,
+                "Expected the changed source to reject the pinned revision")
+        print(f"pump.txt line 2 at {revision}: {rows[0]['value']} (after edit: stale)")
 
     print(f"Senses {__version__}: exact line, matching source revision, and installed access boundary verified."
           if installed_version is not None else
