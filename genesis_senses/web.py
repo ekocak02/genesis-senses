@@ -20,6 +20,8 @@ from .errors import SensesError
 SUFFIXES = (".html", ".htm")
 HTML_LIMIT = 4 * 1024 * 1024
 PDF_LIMIT = 16 * 1024 * 1024
+TEXT_LIMIT = 900
+TEXT_TRUNCATED = "HTML observation text was truncated"
 _HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _HEADER_ENCODING = re.compile(r"charset\s*=\s*[\"']?([a-z0-9_-]+)", re.IGNORECASE)
 _ENCODINGS = {"utf-8": "utf-8-sig", "utf8": "utf-8-sig", "iso-8859-9": "iso8859-9",
@@ -299,7 +301,7 @@ def _chunks(node, include_hidden=False):
                 yield " "
 
 
-def _text(node, limit=900, *, include_hidden=False):
+def _text(node, limit=TEXT_LIMIT, *, include_hidden=False):
     pieces = []
     size = 0
     gap = False
@@ -319,6 +321,12 @@ def _text(node, limit=900, *, include_hidden=False):
             if size >= limit:
                 return "".join(pieces).rstrip()
     return "".join(pieces)
+
+
+def _bounded_text(node, limit=TEXT_LIMIT, *, include_hidden=False):
+    # Read two extra positions to detect a word boundary at the limit.
+    value = _text(node, limit + 2, include_hidden=include_hidden)
+    return value[:limit].rstrip(), len(value) > limit
 
 
 def _dynamic(page):
@@ -427,15 +435,19 @@ def _time_value(node):
 
 def _metadata(node, url, rendered):
     if node.tag == "title":
-        title = _text(node, include_hidden=True)
+        title, clipped = _bounded_text(node, include_hidden=True)
         if title:
-            yield _record(title, _location(node, url, rendered, field="title"), rendered)
+            yield _record(title, _location(node, url, rendered, field="title"), rendered,
+                          limitations=(TEXT_TRUNCATED,) if clipped else ())
     if node.tag == "meta":
         key = (node.attrs.get("property") or node.attrs.get("name") or node.attrs.get("itemprop") or "").lower()
-        value = node.attrs.get("content", "").strip()[:900]
+        value = node.attrs.get("content", "").strip()
         if key in _META_KEYS and value:
-            yield _record(value, _location(node, url, rendered, field=key), rendered,
-                          limitations=("Publisher-supplied metadata",))
+            limitations = ("Publisher-supplied metadata",)
+            if len(value) > TEXT_LIMIT:
+                limitations += (TEXT_TRUNCATED,)
+            yield _record(value[:TEXT_LIMIT], _location(node, url, rendered, field=key), rendered,
+                          limitations=limitations)
     elif temporal := _time_value(node):
         yield _record(temporal, _location(node, url, rendered, field="datetime"), rendered,
                       limitations=("Publisher-supplied time",))
@@ -448,9 +460,15 @@ def _metadata(node, url, rendered):
         target = _reference(node.attrs.get("href"), url)
         if target:
             relation = "linked-pdf" if urlsplit(target).path.lower().endswith(".pdf") else "related-link"
-            label = _text(node, 300) or node.attrs.get("alt", "")[:300]
+            label, clipped = _bounded_text(node, 300)
+            if not label:
+                alternate = node.attrs.get("alt", "")
+                label, clipped = alternate[:300], len(alternate) > 300
+            limitations = ("Candidate link. Destination was not requested",)
+            if clipped:
+                limitations += (TEXT_TRUNCATED,)
             yield _record(label or target, _location(node, url, rendered, field=relation, target=target), rendered,
-                          limitations=("Candidate link. Destination was not requested",))
+                          limitations=limitations)
 
 
 def _under(node, ancestor):
@@ -542,11 +560,14 @@ def _read_dom(page, mode, selector, url, rendered):
         general = []
         for node in page.nodes:
             if node.tag in _HEADINGS | {"caption"} and not node.hidden:
-                value = _text(node)
+                value, clipped = _bounded_text(node)
                 if value:
-                    decisive.append(_record(value, _location(node, url, rendered, field="heading"), rendered))
+                    decisive.append(_record(value, _location(node, url, rendered, field="heading"), rendered,
+                                            limitations=(TEXT_TRUNCATED,) if clipped else ()))
             elif node.tag == "html" and node.attrs.get("lang"):
-                decisive.append(_record(node.attrs["lang"][:64], _location(node, url, rendered, field="language"), rendered))
+                language = node.attrs["lang"]
+                decisive.append(_record(language[:64], _location(node, url, rendered, field="language"), rendered,
+                                        limitations=(TEXT_TRUNCATED,) if len(language) > 64 else ()))
             elif node.tag in {"table", "form", "main", "article"} and not node.hidden:
                 decisive.append(_record(node.tag, _location(node, url, rendered, field="landmark"), rendered))
             for record in _metadata(node, url, rendered):
@@ -569,16 +590,20 @@ def _read_dom(page, mode, selector, url, rendered):
             raise SensesError("not_found", "Identify exactly one visible HTML table")
         row, col = selector["row"], selector["column"]
         cell = _cell(page, tables[0], row, col)
-        return [_record(_text(cell), _location(cell, url, rendered, row=row, table_column=col,
+        value, clipped = _bounded_text(cell)
+        limitations = ("Row and column refer to DOM cells",)
+        if clipped:
+            limitations += (TEXT_TRUNCATED,)
+        return [_record(value, _location(cell, url, rendered, row=row, table_column=col,
                                              table_id=tables[0].attrs.get("id") or None), rendered,
-                        limitations=("Row and column refer to DOM cells",))]
+                        limitations=limitations)]
     if "id" not in selector and "tag" not in selector:
         nodes = [node for node in nodes if node.tag in _TEXT]
     phrase = selector.get("text")
     rows = []
     seen = set()
     for node in nodes:
-        value = _text(node)
+        value, clipped = _bounded_text(node)
         location = _location(node, url, rendered)
         if not value and "id" in selector and phrase is None:
             value = location.get("target") or location.get("cite") or location.get("datetime", "")
@@ -591,7 +616,8 @@ def _read_dom(page, mode, selector, url, rendered):
                       "Initial HTML visibility is inferred from markup and inline styles. Scripts and stylesheets were not evaluated")
         if phrase is not None:
             location["text_offset"] = value.index(phrase)
-        rows.append(_record(phrase or value, location, rendered, limitations=(limitation,)))
+        limitations = (limitation, TEXT_TRUNCATED) if clipped else (limitation,)
+        rows.append(_record(phrase or value, location, rendered, limitations=limitations))
         if len(rows) == limit:
             break
     if not rows and selector.keys() - {"limit", "view"}:
@@ -655,8 +681,14 @@ def _select_state(view, node):
         elif not size.isascii() or not size.isdecimal() or len(size) <= 6 and int(size) <= 1:
             selected = [item for item in options if "disabled" not in item.attrs
                         and not (item.parent.tag == "optgroup" and "disabled" in item.parent.attrs)][:1]
-    return [{"value": item.attrs.get("value", _text(item, include_hidden=True)),
-             "label": item.attrs.get("label", _text(item, include_hidden=True))} for item in selected]
+    values = []
+    clipped = False
+    for item in selected:
+        text, truncated = _bounded_text(item, include_hidden=True)
+        values.append({"value": item.attrs.get("value", text), "label": item.attrs.get("label", text)})
+        if truncated and ("value" not in item.attrs or "label" not in item.attrs):
+            clipped = True
+    return values, clipped
 
 
 def _field_observations(view, selector):
@@ -688,9 +720,11 @@ def _field_observations(view, selector):
     if node.hidden:
         raise SensesError("not_found", "The selected field is hidden")
     if field == "selection" and node.tag == "select":
-        value = _select_state(view, node)
+        value, clipped = _select_state(view, node)
         limitations = ("Selected options from the rendered control" if rendered else
                        "Initial options from HTML declarations and the single-select default",)
+        if clipped:
+            limitations += (TEXT_TRUNCATED,)
     elif field in location:
         value = location[field]
         limitations = ("Publisher-supplied HTML field",)

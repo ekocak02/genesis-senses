@@ -45,6 +45,19 @@ class WebTests(TestCase):
         self.assertIn("https://offsite.example/other", urls)
         self.assertNotIn("file:///tmp/example", urls)
 
+    def test_discovery_and_table_text_caps_preserve_clipping_notice(self):
+        long = "x" * 901
+        fixture = (f'<title>{long}</title><meta name="description" content="{long}">'
+                   f'<h1>{long}</h1><a href="/link">{long}</a>'
+                   f'<table id="rates"><tr><td>{long}</td></tr></table>').encode()
+        rows = read(fixture, mode="discover")
+        values = {row["location"].get("field"): row for row in rows}
+        for field in ("title", "description", "heading", "related-link"):
+            self.assertIn(web.TEXT_TRUNCATED, values[field]["limitations"])
+        cell, = read(fixture, selector={"id": "rates", "row": 1, "column": 1})
+        self.assertEqual(len(cell["value"]), 900)
+        self.assertIn(web.TEXT_TRUNCATED, cell["limitations"])
+
     def test_local_href_is_located_without_opening_or_resolving_a_file(self):
         fixture = b'<p>Catalog</p>\n<a id="manual" href="../public/manual.pdf#setup">Manual</a>\n' \
                   b'<a id="unsafe" href="javascript:alert(1)">Unusable address</a>'

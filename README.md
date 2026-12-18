@@ -63,6 +63,8 @@ The caller supplies the authorized directory, explicit HTTPS host list, and trus
 
 Senses 0.2 adds `genesis_senses.web.compare_page()` for several named fields on one page and `compare_pages()` for up to eight pages in a single task. The task accepts caller-supplied HTML bytes or URLs on one explicitly allowed HTTPS host. Each page keeps its initial revision and located evidence from the initial and rendered views. Browser rendering requires `browser=True` and a configured runtime. Static evidence remains available when rendering is disabled or fails, and the comparison reports it as incomplete. The single-field `compare_views()` API remains available. [Web and browser guide](docs/web.md#compare-initial-and-rendered-values)
 
+A `complete` page can contain missing fields or differing values. Before making a decision, check each required observation, view, revision, clipping limitation and expected value, including the unit. See the [fixed-offer host rule](examples/field_proof.py) for an example.
+
 ## Choose providers
 
 | Installation | Adds |

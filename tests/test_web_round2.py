@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from genesis_senses import web, _web_browser
 from genesis_senses.errors import SensesError
+from examples.field_proof import offer_fields_match
 
 
 URL = "https://example.org/item"
@@ -124,6 +125,69 @@ class WebRoundTwoTests(TestCase):
         self.assertEqual((single["status"], single["static"]["status"], single["browser"]["status"]),
                          ("different", "located", "not_found"))
         self.assertEqual(result["fields"]["missing"]["status"], "no_evidence")
+
+    def test_offer_gate_requires_fresh_complete_fields_and_expected_unit(self):
+        html = b'<p id="price">40 TL</p><p id="tax">20%</p>'
+        selectors = {name: {"id": name} for name in ("price", "tax")}
+        with patch.object(_web_browser, "capture", return_value=packet(html.decode())):
+            page = web.compare_page(html, selectors=selectors, browser=True)
+        record = {"source_revision": sha256(html).hexdigest(),
+                  "browser_revision": page["fields"]["price"]["browser"]["revision"],
+                  "expected": {"price": "40 TL", "tax": "20%"}}
+        self.assertTrue(offer_fields_match(page, **record))
+        for change in ({"source_revision": "old"}, {"browser_revision": "old"},
+                       {"expected": {"price": "40 USD", "tax": "20%"}}):
+            self.assertFalse(offer_fields_match(page, **(record | change)))
+        for rendered in ('<p id="price">40 TL</p>', '<p id="price">41 TL</p><p id="tax">20%</p>'):
+            with patch.object(_web_browser, "capture", return_value=packet(rendered)):
+                found = web.compare_page(html, selectors=selectors, browser=True)
+            self.assertEqual(found["status"], "complete")
+            self.assertFalse(offer_fields_match(found, **(record | {
+                "browser_revision": found["fields"]["price"]["browser"]["revision"]})))
+        self.assertFalse(offer_fields_match(web.compare_page(html, selectors=selectors), **record))
+
+    def test_offer_gate_rejects_attribute_evidence_instead_of_visible_price(self):
+        cases = ((b'<time id="price" datetime="40 TL"></time>', {"id": "price"}),
+                 (b'<time id="price" datetime="40 TL">100 TL</time>',
+                  {"id": "price", "field": "datetime"}),
+                 (b'<a id="price" href="40 TL"></a>', {"id": "price"}),
+                 (b'<q id="price" cite="40 TL"></q>', {"id": "price"}))
+        for html, selector in cases:
+            with self.subTest(html=html, selector=selector):
+                with patch.object(_web_browser, "capture", return_value=packet(html.decode())):
+                    page = web.compare_page(html, selectors={"price": selector}, browser=True)
+                pair = page["fields"]["price"]
+                self.assertEqual(pair["status"], "same")
+                self.assertEqual(observation(pair, "browser")["value"], "40 TL")
+                self.assertFalse(offer_fields_match(page, source_revision=page["source_revision"],
+                    browser_revision=pair["browser"]["revision"], expected={"price": "40 TL"}))
+
+    def test_equal_bounded_prefix_has_explicit_truncation_limitation(self):
+        prefix = "x" * web.TEXT_LIMIT
+        for tail, clipped in (("", False), ("   ", False), (" A", True), ("A", True)):
+            with self.subTest(tail=tail):
+                html = f'<p id="price">{prefix}{tail}</p>'.encode()
+                rendered = f'<p id="price">{prefix}{tail.replace("A", "B")}</p>'
+                with patch.object(_web_browser, "capture", return_value=packet(rendered)):
+                    page = web.compare_page(html, selectors={"price": {"id": "price"}}, browser=True)
+                field = page["fields"]["price"]
+                self.assertEqual(field["status"], "same")
+                for view in ("static", "browser"):
+                    row = observation(field, view)
+                    self.assertEqual(row["value"], prefix)
+                    self.assertEqual(web.TEXT_TRUNCATED in row["limitations"], clipped)
+                self.assertEqual(offer_fields_match(page, source_revision=page["source_revision"],
+                    browser_revision=field["browser"]["revision"], expected={"price": prefix}), not clipped)
+
+    def test_option_fallback_text_reports_clipping(self):
+        label = "x" * (web.TEXT_LIMIT + 1)
+        html = f'<select id="size"><option selected>{label}</option></select>'.encode()
+        with patch.object(_web_browser, "capture", return_value=packet(html.decode())):
+            pair = web.compare_views(html, selector={"id": "size", "field": "selection"}, browser=True)
+        for view in ("static", "browser"):
+            row = observation(pair, view)
+            self.assertEqual(len(row["value"][0]["label"]), web.TEXT_LIMIT)
+            self.assertIn(web.TEXT_TRUNCATED, row["limitations"])
 
     def test_rendered_only_price_does_not_imply_static_evidence(self):
         with patch.object(_web_browser, "capture", return_value=packet()):
