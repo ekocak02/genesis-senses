@@ -9,7 +9,7 @@ from genesis_senses import bridge
 
 
 FIRST, TODAY = "2026-12-14", "2026-12-15"
-SUPPORTED_CORTEX = ("0.1.0", "0.2.0")
+SUPPORTED_CORTEX = ("0.1.0", "0.2.0", "0.3.0")
 BASE = (
     "# Glassbox memory\n\n```cortex\n"
     '{"id":"baseline","kind":"fact","scope":"shared","date":"2026-12-13","text":"Glassbox is a fixture."}\n'
@@ -22,7 +22,7 @@ class Cortex:
         self.executable = Path(executable).resolve(strict=True)
         name, _, version = self._call("--version").strip().partition(" ")
         if name != "genesis-cortex" or version not in SUPPORTED_CORTEX:
-            raise ValueError("Glassbox requires Cortex 0.1.0 or 0.2.0")
+            raise ValueError("Glassbox requires Cortex 0.1.0, 0.2.0 or 0.3.0")
         self.version = version
 
     def _call(self, *args, data=None):

@@ -177,7 +177,7 @@ class GlassboxVersionTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             executable = Path(temporary) / "cortex"
             executable.touch()
-            for version in ("0.1.0", "0.2.0"):
+            for version in ("0.1.0", "0.2.0", "0.3.0"):
                 reply = CompletedProcess([], 0, f"genesis-cortex {version}\n", "")
                 with self.subTest(version=version), patch("examples.glassbox_bridge.subprocess.run", return_value=reply) as launch:
                     self.assertEqual(InstalledCortex(executable).version, version)
@@ -188,7 +188,7 @@ class GlassboxVersionTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             executable = Path(temporary) / "cortex"
             executable.touch()
-            for output in ("genesis-cortex 0.3.0\n", "other-cortex 0.2.0\n", "genesis-cortex 0.2.0\nextra\n", ""):
+            for output in ("genesis-cortex 0.3.1\n", "genesis-cortex 0.3.0rc1\n", "other-cortex 0.2.0\n", "genesis-cortex 0.2.0\nextra\n", ""):
                 reply = CompletedProcess([], 0, output, "")
                 with self.subTest(output=output), patch("examples.glassbox_bridge.subprocess.run", return_value=reply):
                     with self.assertRaises(ValueError):

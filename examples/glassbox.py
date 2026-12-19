@@ -217,7 +217,7 @@ def main():
     parser.add_argument("--fixtures", type=Path, help="generated Glassbox fixture directory")
     parser.add_argument("--output", type=Path, required=True, help="new directory for snapshots and report")
     parser.add_argument("--settings", type=Path, help="trusted optional Senses backend settings JSON")
-    parser.add_argument("--cortex", type=Path, help="installed Cortex 0.1.0 or 0.2.0 executable")
+    parser.add_argument("--cortex", type=Path, help="installed Cortex 0.1.0, 0.2.0 or 0.3.0 executable")
     parser.add_argument("--simulate-approval", action="store_true", help="exercise approvals in synthetic memory")
     parser.add_argument("--core-only", action="store_true", help="run the plain-text acquisition and approval proof")
     parser.add_argument("--turkish", action="store_true", help="also write a Turkish local HTML report")
